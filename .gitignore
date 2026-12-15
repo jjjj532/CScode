@@ -78,3 +78,6 @@ dogfood-output/
 dist/
 build/
 
+
+# Trae IDE temp directory
+.trae-tmp/

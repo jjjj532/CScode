@@ -23,11 +23,12 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, AsyncIterator
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket
-from starlette.datastructures import UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.datastructures import UploadFile
 
 from cscode.app.factory import create_agent_v2, create_tool_registry
 from cscode.core.compression import ContextCompressor
@@ -65,11 +66,20 @@ from cscode.schema.messages import (
 )
 from cscode.server.audit_log import AuditLogStore, ErrorLogStore
 from cscode.server.compactor import Compactor
+from cscode.server.compat import alias_route_kwargs, register_opencode_param_aliases
+from cscode.server.errors import register_error_handlers
 from cscode.server.integration import IntegrationTokenStore, WebSocketManager
 from cscode.server.projector import Projector
+from cscode.server.protocol.event_names import stamp
 from cscode.server.question_registry import QuestionRegistry
 from cscode.server.rate_limiter import RateLimiter
-from cscode.server.routes import config_router, permissions_router, sessions_router, tools_router
+from cscode.server.routes import (
+    config_router,
+    experimental_router,
+    permissions_router,
+    sessions_router,
+    tools_router,
+)
 from cscode.server.state import state
 from cscode.storage.db import Database
 from cscode.storage.event_store import EventStore
@@ -414,6 +424,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="CScode API", version="0.4.0", lifespan=lifespan)
+register_error_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -710,7 +721,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
         global _event_store, _coordinator, _tool_registry, _db
         nonlocal session_id
         if _event_store is None or _coordinator is None:
-            yield f"data: {json.dumps({'type': 'error', 'content': 'Server not initialized'})}\n\n"
+            yield f"data: {json.dumps(stamp({'type': 'error', 'content': 'Server not initialized'}))}\n\n"
             return
 
         session_v2: Any = None
@@ -734,11 +745,11 @@ async def chat_stream(request: Request) -> StreamingResponse:
 
             # Per-session concurrency lock: reject if already processing
             if not await SessionLockManager.try_lock(str(session_v2.session_id)):
-                yield f"data: {json.dumps({'type': 'error', 'content': 'Session is already processing'})}\n\n"
+                yield f"data: {json.dumps(stamp({'type': 'error', 'content': 'Session is already processing'}))}\n\n"
                 return
 
             if is_new:
-                yield f"data: {json.dumps({'type': 'session', 'session_id': session_v2.session_id})}\n\n"
+                yield f"data: {json.dumps(stamp({'type': 'session', 'session_id': session_v2.session_id}))}\n\n"
 
             # Build file context
             FILE_CONTEXT_MAX = 30000
@@ -789,7 +800,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
 
             def _e(data: dict[str, object]) -> str:
                 data["session_id"] = str(session_v2.session_id)
-                return f"data: {json.dumps(data)}\n\n"
+                return f"data: {json.dumps(stamp(data))}\n\n"
 
             async def on_event(event: LLMEvent) -> None:
                 sse_event = _llm_event_to_dict(event)
@@ -936,7 +947,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
                     while not queue.empty():
                         try:
                             event = queue.get_nowait()
-                            yield f"data: {json.dumps(event)}\n\n"
+                            yield f"data: {json.dumps(stamp(event))}\n\n"
                         except asyncio.QueueEmpty:
                             break
 
@@ -1016,7 +1027,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=0.5)
                     last_event_time = time.time()
-                    yield f"data: {json.dumps(event)}\n\n"
+                    yield f"data: {json.dumps(stamp(event))}\n\n"
                 except asyncio.TimeoutError:
                     now = time.time()
                     if now - last_event_time > 10:
@@ -1034,7 +1045,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
 
         except Exception as e:
             detail = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
-            yield f"data: {json.dumps({'type': 'error', 'data': {'content': detail}, 'session_id': str(session_v2.session_id) if session_v2 else 'unknown'})}\n\n"
+            yield f"data: {json.dumps(stamp({'type': 'error', 'data': {'content': detail}, 'session_id': str(session_v2.session_id) if session_v2 else 'unknown'}))}\n\n"
 
         finally:
             if session_v2 is not None:
@@ -2629,10 +2640,12 @@ def _register_session_aliases() -> None:
     via api_router.add_api_route).
     """
     for route in list(api_router.routes) + list(sessions_router.routes):
-        path: str | None = getattr(route, "path", None)
-        methods: set[str] | None = getattr(route, "methods", None)
-        endpoint = getattr(route, "endpoint", None)
-        if not path or not methods or not endpoint:
+        if not isinstance(route, APIRoute):
+            continue
+        path = route.path
+        methods = route.methods
+        endpoint = route.endpoint
+        if not path or not methods:
             continue
         if "/sessions" not in path:
             continue
@@ -2649,11 +2662,14 @@ def _register_session_aliases() -> None:
                 endpoint,
                 methods=[method],
                 include_in_schema=False,
+                **alias_route_kwargs(route),
             )
 
 
 _register_session_aliases()
+register_opencode_param_aliases(api_router, sessions_router, config_router, permissions_router, tools_router)
 app.include_router(api_router)
+app.include_router(experimental_router)
 
 # Static files for web UI — support both development and PyInstaller bundle paths
 

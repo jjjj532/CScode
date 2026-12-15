@@ -20,8 +20,8 @@ from cscode.core.plugin.api import (
 )
 from cscode.core.plugin.discovery import PluginDiscoverer
 from cscode.core.plugin.registry import PluginManifest, PluginRegistry, PluginState
-from cscode.plugins.context_source import PluginContextSource
 from cscode.core.system_context import SystemContext
+from cscode.plugins.context_source import PluginContextSource
 from cscode.plugins.lifecycle import PluginLifecycle
 from cscode.plugins.sdk import PluginSDK
 from cscode.tools.base import BaseTool
