@@ -86,6 +86,11 @@ class ApiError(StarletteHTTPException):
         self.fields = dict(fields)
 
 
+def forbidden_body(message: str) -> dict[str, str]:
+    """Body for a 403 issued by a middleware (it bypasses the exception handlers)."""
+    return {"_tag": "ForbiddenError", "message": message}
+
+
 def _not_found_tag(path: str) -> str:
     for prefix, tag in _NOT_FOUND_BY_PREFIX:
         if path.startswith(prefix):

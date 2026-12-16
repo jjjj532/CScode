@@ -68,12 +68,13 @@ from cscode.schema.messages import (
 from cscode.server.audit_log import AuditLogStore, ErrorLogStore
 from cscode.server.compactor import Compactor
 from cscode.server.compat import alias_route_kwargs, register_opencode_param_aliases
-from cscode.server.errors import register_error_handlers
+from cscode.server.errors import forbidden_body, register_error_handlers
 from cscode.server.integration import IntegrationTokenStore, WebSocketManager
 from cscode.server.projector import Projector
 from cscode.server.protocol.event_names import stamp
 from cscode.server.question_registry import QuestionRegistry
 from cscode.server.rate_limiter import RateLimiter
+from cscode.server.request_site import CROSS_SITE_MESSAGE, allow_origin_regex, rejected
 from cscode.server.routes import (
     config_router,
     experimental_router,
@@ -445,9 +446,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="CScode API", version="0.4.0", lifespan=lifespan)
 register_error_handlers(app)
 
+# OpenCode cors.ts: loopback, the desktop renderer origins and configured origins only.
+# "*" together with allow_credentials made Starlette echo any Origin back, which let every
+# website read authenticated responses from this server.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[],
+    allow_origin_regex=allow_origin_regex(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -500,8 +505,30 @@ async def localhost_only(request: Request, call_next: Any) -> Response:
             logger.warning("Blocked non-localhost request: %s %s from %s", request.method, request.url.path, host)
             return JSONResponse(
                 status_code=403,
-                content={"error": "Only localhost requests are allowed for security. Use --host 0.0.0.0 to expose externally."},
+                content=forbidden_body(
+                    "Only localhost requests are allowed for security. Use --host 0.0.0.0 to expose externally."
+                ),
             )
+    response: Response = await call_next(request)
+    return response
+
+
+@app.middleware("http")
+async def request_site_guard(request: Request, call_next: Any) -> Response:
+    """Refuse cross-site / same-site browser calls to the API (OpenCode request-site.ts).
+
+    ``localhost_only`` above checks the TCP peer, which is 127.0.0.1 for a local browser
+    too; this guard is what stops a page on another site from driving the agent.
+    """
+    if rejected(request.headers, request.url.path, request.headers.get("host")):
+        logger.warning(
+            "Rejected cross-site request: %s %s site=%s origin=%s",
+            request.method,
+            request.url.path,
+            request.headers.get("sec-fetch-site"),
+            request.headers.get("origin"),
+        )
+        return JSONResponse(status_code=403, content=forbidden_body(CROSS_SITE_MESSAGE))
     response: Response = await call_next(request)
     return response
 
