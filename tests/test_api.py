@@ -335,17 +335,28 @@ def test_logging_middleware_logs_api_requests(caplog: pytest.LogCaptureFixture):
             db_path.unlink()
 
 def test_session_alias_list():
-    """P2-1: GET /api/session behaves like /api/sessions."""
+    """C-1: /api/session (singular) is the OpenCode dialect; /api/sessions stays CScode's.
+
+    Both list the same sessions, but the singular route wraps them in {"data": ...}
+    with a cursor, while the plural route keeps returning a bare list for the UI.
+    """
     db_path = _get_temp_db_path()
     os.environ["CSCODE_DB_PATH"] = str(db_path)
     try:
         from cscode.server.app import app
         with TestClient(app) as client:
-            client.post("/api/sessions", json={"title": "AliasListTest"})
+            created = client.post("/api/sessions", json={"title": "AliasListTest"}).json()["id"]
+
+            legacy = client.get("/api/sessions")
+            assert legacy.status_code == 200
+            assert isinstance(legacy.json(), list)
+
             resp = client.get("/api/session")
             assert resp.status_code == 200
-            data = resp.json()
-            assert isinstance(data, list)
+            body = resp.json()
+            assert set(body) == {"data", "cursor"}
+            assert created in [s["id"] for s in body["data"]]
+            assert "AliasListTest" in [s["title"] for s in body["data"]]
     finally:
         if db_path.exists():
             db_path.unlink()

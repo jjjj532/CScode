@@ -10,6 +10,7 @@ Phase 2 architecture:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -34,7 +35,7 @@ from cscode.app.factory import create_agent_v2, create_tool_registry
 from cscode.core.compression import ContextCompressor
 from cscode.core.coordinator import SessionCoordinator
 from cscode.core.external_directory import ExternalDirectoryStore
-from cscode.core.session import SessionLockManager, SessionProjector, SessionV2
+from cscode.core.session import SessionLockManager, SessionProjector, SessionV2, new_message_id
 from cscode.core.sharing import ShareStore
 from cscode.core.tracker import TaskTracker
 from cscode.core.workspace import WorkspaceStore
@@ -76,6 +77,7 @@ from cscode.server.rate_limiter import RateLimiter
 from cscode.server.routes import (
     config_router,
     experimental_router,
+    oc_session_router,
     permissions_router,
     sessions_router,
     tools_router,
@@ -143,6 +145,8 @@ PERSIST_EVENT_TYPES = frozenset(
         "tool.success",
         "tool.failed",
         "error",
+        # Carries the model call's token usage; excluded from message projections.
+        "complete",
     }
 )
 
@@ -175,7 +179,7 @@ def _llm_event_to_dict(event: LLMEvent) -> dict[str, object]:
         case TextDelta(text=text):
             return {"type": "text.delta", "data": {"content": text}}
         case TextEnded(full_text=full_text):
-            return {"type": "text.ended", "data": {"content": full_text}}
+            return {"type": "text.ended", "data": {"content": full_text, "message_id": new_message_id()}}
         case ToolCallStarted(tool_call_id=id, name=name):
             return {"type": "tool.called", "data": {"tool_call_id": id, "name": name, "args": {}}}
         case ToolCallDelta(tool_call_id=id, args_text=args_text):
@@ -199,8 +203,8 @@ def _llm_event_to_dict(event: LLMEvent) -> dict[str, object]:
                     "metadata": metadata,
                 },
             }
-        case Finish(finish_reason=finish_reason):
-            return {"type": "complete", "data": {"finish_reason": finish_reason}}
+        case Finish(finish_reason=finish_reason, usage=usage):
+            return {"type": "complete", "data": {"finish_reason": finish_reason, "usage": usage}}
         case ToolFailure(
             tool_call_id=id,
             error=error,
@@ -236,6 +240,21 @@ def _llm_event_to_dict(event: LLMEvent) -> dict[str, object]:
         case _:
             logger.warning("_llm_event_to_dict: unhandled event type=%s", type(event).__name__)
             return {"type": "unknown", "data": {}}
+
+
+def _config_for_session(session_v2: SessionV2, base: Any) -> Any:
+    """Overlay the session's own provider/model on the global config.
+
+    POST /sessions/{id}/model stores the choice on the session; without this
+    overlay every chat kept using the global default.
+    """
+    if not session_v2.state.model:
+        return base
+    if session_v2.state.model == base.model and session_v2.state.provider == base.provider:
+        return base
+    return dataclasses.replace(
+        base, model=session_v2.state.model, provider=session_v2.state.provider
+    )
 
 
 async def _auto_compact(session_id: str, event_store: EventStore) -> None:
@@ -791,7 +810,11 @@ async def chat_stream(request: Request) -> StreamingResponse:
                 [
                     {
                         "type": "prompt.admitted",
-                        "data": {"prompt": message, "files": attached_filenames},
+                        "data": {
+                            "prompt": message,
+                            "files": attached_filenames,
+                            "message_id": new_message_id(),
+                        },
                     }
                 ],
             )
@@ -861,7 +884,9 @@ async def chat_stream(request: Request) -> StreamingResponse:
 
                 saved_config = load_config()
 
-            agent = create_agent_v2(saved_config, tool_registry=_tool_registry)
+            agent = create_agent_v2(
+                _config_for_session(session_v2, saved_config), tool_registry=_tool_registry
+            )
             agent._max_tool_rounds = 20
 
             async def agent_runner() -> str:
@@ -1493,7 +1518,16 @@ async def _handle_chat(
         # Append prompt.admitted event
         await _project_events(
             str(session_v2.session_id),
-            [{"type": "prompt.admitted", "data": {"prompt": message, "files": attached_filenames}}],
+            [
+                {
+                    "type": "prompt.admitted",
+                    "data": {
+                        "prompt": message,
+                        "files": attached_filenames,
+                        "message_id": new_message_id(),
+                    },
+                }
+            ],
         )
 
         # Load permission rules for tool enforcement
@@ -1514,7 +1548,11 @@ async def _handle_chat(
 
             saved_config = load_config()
 
-        agent = create_agent_v2(saved_config, tool_registry=_tool_registry, permissions=permission_rulesets)
+        agent = create_agent_v2(
+            _config_for_session(session_v2, saved_config),
+            tool_registry=_tool_registry,
+            permissions=permission_rulesets,
+        )
 
         # Persist LLM events to EventStore (matching streaming path behaviour)
         async def _on_event(event: LLMEvent) -> None:
@@ -1711,12 +1749,22 @@ async def import_session(request: Request) -> dict[str, str]:
         if msg.get("role") == "user":
             await _project_events(
                 str(session_v2.session_id),
-                [{"type": "prompt.admitted", "data": {"prompt": msg.get("content", "")}}],
+                [
+                    {
+                        "type": "prompt.admitted",
+                        "data": {"prompt": msg.get("content", ""), "message_id": new_message_id()},
+                    }
+                ],
             )
         elif msg.get("role") == "assistant":
             await _project_events(
                 str(session_v2.session_id),
-                [{"type": "text.ended", "data": {"content": msg.get("content", "")}}],
+                [
+                    {
+                        "type": "text.ended",
+                        "data": {"content": msg.get("content", ""), "message_id": new_message_id()},
+                    }
+                ],
             )
 
     return {"id": str(session_v2.session_id), "title": session_v2.state.title}
@@ -2632,6 +2680,18 @@ print(f"Saved to {output_path}")
 # ---------------------------------------------------------------------------
 
 
+def _claimed_by_opencode_dialect() -> set[tuple[str, str]]:
+    """(path relative to /api, method) pairs served by the OpenCode-dialect router."""
+    claimed: set[tuple[str, str]] = set()
+    for route in oc_session_router.routes:
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", None) or ()
+        if isinstance(path, str):
+            for method in methods:
+                claimed.add((path.removeprefix("/api").replace("{sessionID}", "{session_id}"), method))
+    return claimed
+
+
 def _register_session_aliases() -> None:
     """Add singular-path aliases for every /sessions/ route.
 
@@ -2639,6 +2699,7 @@ def _register_session_aliases() -> None:
     alias_path relative to the router prefix (strip /api/ before re-adding
     via api_router.add_api_route).
     """
+    claimed = _claimed_by_opencode_dialect()
     for route in list(api_router.routes) + list(sessions_router.routes):
         if not isinstance(route, APIRoute):
             continue
@@ -2657,6 +2718,8 @@ def _register_session_aliases() -> None:
         if alias_path == path:
             continue
         for method in methods:
+            if (alias_path.removeprefix("/api"), method) in claimed:
+                continue
             api_router.add_api_route(
                 alias_path,
                 endpoint,
@@ -2670,6 +2733,7 @@ _register_session_aliases()
 register_opencode_param_aliases(api_router, sessions_router, config_router, permissions_router, tools_router)
 app.include_router(api_router)
 app.include_router(experimental_router)
+app.include_router(oc_session_router)
 
 # Static files for web UI — support both development and PyInstaller bundle paths
 

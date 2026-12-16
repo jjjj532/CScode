@@ -1,6 +1,6 @@
 import type { Config } from '../stores/useConfigStore';
 import type { Session, Message } from '../stores/useSessionStore';
-import { ENDPOINTS, MANUAL_ENDPOINTS } from './api/generated/endpoints';
+import { ENDPOINTS } from './api/generated/endpoints';
 import type { ApiEndpoint } from './api/generated/endpoints';
 
 const BASE = '';
@@ -85,18 +85,20 @@ export const api = {
     }),
   },
 
-  /** Singular alias — maps to /api/session/* (backend aliases) */
+  /** Session CRUD — the plural /api/sessions/* family (CScode dialect).
+   *  The singular /api/session/* family is the OpenCode dialect (enveloped bodies,
+   *  204 on mutations) and must not be consumed through the legacy request<T>. */
   session: {
-    list: () => request<Session[]>(MANUAL_ENDPOINTS.listSessionAlias.path),
-    create: () => request<Session>(MANUAL_ENDPOINTS.createSessionAlias.path, { method: MANUAL_ENDPOINTS.createSessionAlias.method, body: '{}' }),
-    delete: (id: string) => request<void>(endpointPath(MANUAL_ENDPOINTS.deleteSessionAlias, { session_id: id }), { method: MANUAL_ENDPOINTS.deleteSessionAlias.method }),
-    update: (id: string, data: { title: string }) => request<void>(endpointPath(MANUAL_ENDPOINTS.updateSessionAlias, { session_id: id }), { method: MANUAL_ENDPOINTS.updateSessionAlias.method, body: JSON.stringify(data) }),
-    export: (id: string) => request<Record<string, unknown>>(endpointPath(MANUAL_ENDPOINTS.exportSessionAlias, { session_id: id }), { method: MANUAL_ENDPOINTS.exportSessionAlias.method }),
-    import: (data: Record<string, unknown>) => request<Session>(MANUAL_ENDPOINTS.importSessionAlias.path, { method: MANUAL_ENDPOINTS.importSessionAlias.method, body: JSON.stringify(data) }),
-    messages: (id: string) => request<Message[]>(endpointPath(MANUAL_ENDPOINTS.sessionMessagesAlias, { session_id: id })),
+    list: () => request<Session[]>(ENDPOINTS.listSessions.path),
+    create: () => request<Session>(ENDPOINTS.createSession.path, { method: ENDPOINTS.createSession.method, body: '{}' }),
+    delete: (id: string) => request<void>(endpointPath(ENDPOINTS.deleteSession, { session_id: id }), { method: ENDPOINTS.deleteSession.method }),
+    update: (id: string, data: { title: string }) => request<void>(endpointPath(ENDPOINTS.updateSession, { session_id: id }), { method: ENDPOINTS.updateSession.method, body: JSON.stringify(data) }),
+    export: (id: string) => request<Record<string, unknown>>(endpointPath(ENDPOINTS.exportSession, { session_id: id }), { method: ENDPOINTS.exportSession.method }),
+    import: (data: Record<string, unknown>) => request<Session>(ENDPOINTS.importSession.path, { method: ENDPOINTS.importSession.method, body: JSON.stringify(data) }),
+    messages: (id: string) => request<Message[]>(endpointPath(ENDPOINTS.getSessionMessages, { session_id: id })),
   },
 
-  /** Plural (legacy) — kept for backward compat */
+  /** Alias of `session` (both talk to the plural family). */
   sessions: {
     list: () => request<Session[]>(ENDPOINTS.listSessions.path),
     create: () => request<Session>(ENDPOINTS.createSession.path, { method: ENDPOINTS.createSession.method, body: '{}' }),

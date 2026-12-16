@@ -73,6 +73,19 @@ _DECODE_KINDS: Final[dict[str, str]] = {
 _VALIDATION_STATUS: Final = 422
 
 
+class ApiError(StarletteHTTPException):
+    """HTTP error that names its OpenCode tag and extra fields explicitly.
+
+    Use it when the tag cannot be derived from status + path, e.g.
+    ``MessageNotFoundError`` (needs ``messageID``) or ``SessionBusyError``.
+    """
+
+    def __init__(self, status_code: int, tag: str, message: str, **fields: object) -> None:
+        super().__init__(status_code=status_code, detail=message)
+        self.tag = tag
+        self.fields = dict(fields)
+
+
 def _not_found_tag(path: str) -> str:
     for prefix, tag in _NOT_FOUND_BY_PREFIX:
         if path.startswith(prefix):
@@ -100,10 +113,14 @@ def _message(detail: object) -> str:
 
 
 def error_body(exc: StarletteHTTPException, path: str) -> dict[str, Any]:
-    tag = _tag(exc.status_code, path)
+    explicit = getattr(exc, "tag", None)
+    tag = explicit if isinstance(explicit, str) and explicit else _tag(exc.status_code, path)
     detail = getattr(exc, "detail", None)
     body: dict[str, Any] = {"_tag": tag, "message": _message(detail), "detail": detail}
-    if tag == "SessionNotFoundError":
+    fields = getattr(exc, "fields", None)
+    if isinstance(fields, dict):
+        body.update(fields)
+    elif tag == "SessionNotFoundError":
         session_id = _session_id(path)
         if session_id is not None:
             body["sessionID"] = session_id

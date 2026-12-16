@@ -64,29 +64,36 @@ def test_wrap_endpoint_maps_param_name_and_preserves_annotations() -> None:
 
 def test_sessionid_alias_routes_registered() -> None:
     routes = _route_paths()
-    assert ("/api/session/{sessionID}", frozenset({"GET"})) in routes
-    assert ("/api/session/{sessionID}", frozenset({"DELETE"})) in routes
+    # The singular family is the OpenCode dialect (C-1): /api/session/{sessionID} is
+    # declared there; the alias layer still covers the plural family and CScode-only
+    # sub-resources that have no OpenCode equivalent.
+    assert ("/api/sessions/{sessionID}", frozenset({"GET"})) in routes
+    assert ("/api/sessions/{sessionID}/inbox", frozenset({"POST"})) in routes
+    assert ("/api/session/{sessionID}/inbox", frozenset({"POST"})) in routes
     assert ("/api/session/{sessionID}/messages", frozenset({"GET"})) in routes
 
 
-def test_sessionid_alias_returns_same_body_as_legacy(client: TestClient) -> None:
+def test_singular_session_route_is_opencode_dialect(client: TestClient) -> None:
     created = client.post("/api/sessions", json={"title": "compat"})
     assert created.status_code == 200
     sid = created.json()["id"]
 
     legacy = client.get(f"/api/sessions/{sid}")
-    alias = client.get(f"/api/session/{sid}")
+    opencode = client.get(f"/api/session/{sid}")
 
-    assert legacy.status_code == alias.status_code == 200
-    assert legacy.json() == alias.json()
+    assert legacy.status_code == opencode.status_code == 200
     assert legacy.json()["id"] == sid
+    assert set(opencode.json()) == {"data"}
+    assert opencode.json()["data"]["id"] == sid
+    assert opencode.json()["data"]["title"] == legacy.json()["title"]
 
 
-def test_list_singular_alias_matches_plural(client: TestClient) -> None:
+def test_list_singular_is_opencode_envelope_with_same_sessions(client: TestClient) -> None:
     plural = client.get("/api/sessions")
     singular = client.get("/api/session")
     assert plural.status_code == singular.status_code == 200
-    assert plural.json() == singular.json()
+    assert [s["id"] for s in singular.json()["data"]] == [s["id"] for s in plural.json()]
+    assert "cursor" in singular.json()
 
 
 def test_alias_subresource_reaches_handler(client: TestClient) -> None:

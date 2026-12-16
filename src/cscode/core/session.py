@@ -13,16 +13,37 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from cscode.schema.ids import SessionID
+from cscode.schema.ids import MessageID, SessionID
 from cscode.schema.messages import Message, MessageRole, TextPart
 from cscode.storage.event_store import Event, EventStore
 from cscode.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_MESSAGE_ID_PREFIX = "msg_"
+# Only message-bearing events are copied into a forked child; lifecycle and
+# index-based events (msg.edited/deleted) would not survive the cut.
+_FORKED_EVENT_TYPES = frozenset({"prompt.admitted", "text.ended"})
+
+
+def new_message_id() -> str:
+    """Fresh event-level message ID (msg_ + 12 hex)."""
+    return f"{_MESSAGE_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+
+
+_new_message_id = new_message_id
+
+
+def legacy_message_id(aggregate_id: str, seq: int) -> str:
+    """Deterministic ID for a message persisted before event-level message IDs existed."""
+    digest = hashlib.sha1(f"{aggregate_id}:{seq}".encode()).hexdigest()[:16]
+    return f"{_MESSAGE_ID_PREFIX}{digest}"
 
 
 class EventLock:
@@ -84,6 +105,17 @@ class SessionLockManager:
         return cls._locks[session_id].try_acquire()
 
     @classmethod
+    def is_locked(cls, session_id: str) -> bool:
+        """Whether a session currently holds its processing lock (is running)."""
+        lock = cls._locks.get(session_id)
+        return lock.locked if lock is not None else False
+
+    @classmethod
+    def locked_ids(cls) -> list[str]:
+        """IDs of every session that currently holds its processing lock."""
+        return sorted(sid for sid, lock in cls._locks.items() if lock.locked)
+
+    @classmethod
     def unlock(cls, session_id: str) -> None:
         lock = cls._locks.get(session_id)
         if lock is not None:
@@ -121,6 +153,30 @@ class SessionState:
     """Error message when run_status is 'errored'."""
     reminders: list[dict[str, object]] = field(default_factory=list)
     """Per-session reminders (event-sourced)."""
+    parent_id: str = ""
+    """ID of the session this one was forked from (empty = root)."""
+    fork: dict[str, object] | None = None
+    """Fork origin: sessionID plus the boundary the copy was cut at."""
+    metadata: dict[str, object] = field(default_factory=dict)
+    """Opaque client metadata (OpenCode Session.Metadata)."""
+    message_seqs: tuple[int, ...] = ()
+    """Event seq of each message, parallel to ``messages``."""
+    archived_at: float = 0.0
+    """When the session was archived (0 = not archived)."""
+    viewed_at: float = 0.0
+    """When a viewer last observed an idle transition (0 = never viewed)."""
+    viewed_idle_ms: float = 0.0
+    """The idle boundary (epoch ms) the viewer reported as viewed."""
+    busy_at: float = 0.0
+    """Start of the most recent execution (0 = never ran)."""
+    idle_at: float = 0.0
+    """End of the most recent completed execution (0 = none completed)."""
+    outcome: str = ""
+    """Outcome of the last completed execution: succeeded | failed | interrupted."""
+    revert: dict[str, object] | None = None
+    """Staged revert boundary: messageID of the message to revert to."""
+    tokens: dict[str, Any] = field(default_factory=lambda: {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}})
+    """Token usage summed over recorded model calls (OpenCode TokenUsage.Info shape)."""
 
 
 class SessionProjector:
@@ -148,6 +204,10 @@ class SessionProjector:
                     state.model = d.get("model", "gpt-4o")
                     state.agent = d.get("agent", "auto")
                     state.created_at = event.created_at
+                    state.parent_id = str(d.get("parent_id", ""))
+                    fork = d.get("fork")
+                    state.fork = dict(fork) if isinstance(fork, dict) else None
+                    state.metadata = dict(d.get("metadata", {}))
 
                 case "session.updated":
                     d = event.data
@@ -159,11 +219,13 @@ class SessionProjector:
                         state.model = str(d["model"])
                     if "agent" in d:
                         state.agent = str(d["agent"])
+                    if "metadata" in d:
+                        state.metadata = dict(d["metadata"])
 
                 case "prompt.admitted":
                     content = event.data.get("prompt") or event.data.get("content", "")
                     msg = Message(
-                        id=None,
+                        id=MessageID(str(event.data.get("message_id") or legacy_message_id(event.aggregate_id, event.seq))),
                         role=MessageRole.USER,
                         parts=(TextPart(text=str(content)),),
                     )
@@ -172,7 +234,7 @@ class SessionProjector:
 
                 case "text.ended":
                     msg = Message(
-                        id=None,
+                        id=MessageID(str(event.data.get("message_id") or legacy_message_id(event.aggregate_id, event.seq))),
                         role=MessageRole.ASSISTANT,
                         parts=(TextPart(text=str(event.data.get("content", ""))),),
                     )
@@ -194,6 +256,7 @@ class SessionProjector:
                         msg_seqs = [s for _, s in filtered]
                         tool_seqs = [s for s in tool_seqs if s <= target_seq]
                         state.tool_rounds = len(tool_seqs)
+                        state.revert = None
 
                 case "compaction":
                     baseline_seq = event.data.get("baseline_seq", 0)
@@ -230,17 +293,24 @@ class SessionProjector:
                 case "session.run_started":
                     state.run_status = "running"
                     state.run_error = ""
+                    state.busy_at = event.created_at
 
                 case "session.run_stopped":
                     state.run_status = "stopped"
+                    state.idle_at = event.created_at
+                    state.outcome = "interrupted"
 
                 case "session.run_errored":
                     state.run_status = "errored"
                     state.run_error = str(event.data.get("error", ""))
+                    state.idle_at = event.created_at
+                    state.outcome = "failed"
 
                 case "session.run_completed":
                     state.run_status = "completed"
                     state.run_error = ""
+                    state.idle_at = event.created_at
+                    state.outcome = "succeeded"
 
                 case "msg.edited":
                     idx = int(event.data.get("msg_index", -1))
@@ -267,8 +337,30 @@ class SessionProjector:
                     messages.pop(idx)
                     msg_seqs.pop(idx)
 
+                case "complete":
+                    usage = event.data.get("usage")
+                    if isinstance(usage, dict):
+                        state.tokens["input"] += int(usage.get("prompt_tokens") or 0)
+                        state.tokens["output"] += int(usage.get("completion_tokens") or 0)
+
                 case "session.deleted":
                     state.status = "deleted"
+
+                case "session.archived":
+                    state.archived_at = event.created_at
+
+                case "session.unarchived":
+                    state.archived_at = 0.0
+
+                case "session.viewed":
+                    state.viewed_at = event.created_at
+                    state.viewed_idle_ms = float(event.data.get("idle", 0.0))
+
+                case "session.revert.staged":
+                    state.revert = {"messageID": str(event.data.get("messageID", ""))}
+
+                case "session.revert.cleared":
+                    state.revert = None
 
                 case "session.reminder_added":
                     reminder_data = {
@@ -286,6 +378,7 @@ class SessionProjector:
                     logger.warning("Unknown event type in projection: %s", event.type)
 
         state.messages = tuple(messages)
+        state.message_seqs = tuple(msg_seqs)
         return state
 
     @staticmethod
@@ -351,21 +444,35 @@ class SessionV2:
         title: str = "",
         agent: str = "auto",
         workspace_id: str = "",
+        parent_id: str = "",
+        fork_boundary: dict[str, object] | None = None,
+        metadata: dict[str, object] | None = None,
+        session_id: SessionID | None = None,
     ) -> SessionV2:
-        """Create a new session by appending a session.created event."""
-        session_id = SessionID(str(time.time_ns()))
+        """Create a new session by appending a session.created event.
+
+        ``session_id`` lets a caller pick the ID (OpenCode session.create ``id``);
+        ``parent_id`` / ``fork_boundary`` record a forked origin.
+        """
+        if session_id is None:
+            session_id = SessionID(str(time.time_ns()))
         now = time.time()
-        events: list[dict[str, Any]] = [
-            {
-                "type": "session.created",
-                "data": {
-                    "title": title,
-                    "provider": provider,
-                    "model": model,
-                    "agent": agent,
-                },
-            }
-        ]
+        created: dict[str, Any] = {
+            "title": title,
+            "provider": provider,
+            "model": model,
+            "agent": agent,
+        }
+        fork: dict[str, object] | None = None
+        if parent_id:
+            created["parent_id"] = parent_id
+            fork = {"sessionID": parent_id}
+            if fork_boundary is not None:
+                created["fork"] = {"sessionID": parent_id, "boundary": fork_boundary}
+                fork = {"sessionID": parent_id, "boundary": fork_boundary}
+        if metadata:
+            created["metadata"] = metadata
+        events: list[dict[str, Any]] = [{"type": "session.created", "data": created}]
         if workspace_id:
             events.append({
                 "type": "session.workspace.associated",
@@ -390,6 +497,9 @@ class SessionV2:
             created_at=now,
             updated_at=now,
             seq=stored[-1].seq if stored else 0,
+            parent_id=parent_id,
+            fork=fork,
+            metadata=dict(metadata or {}),
         )
         return cls(event_store, session_id, state)
 
@@ -403,24 +513,24 @@ class SessionV2:
 
     # ─── Mutations ────────────────────────────────────────────────
 
-    async def prompt(self, user_input: str) -> list[Event]:
+    async def prompt(self, user_input: str, message_id: str | None = None) -> list[Event]:
         """Append a user prompt event. Non-blocking."""
         logger.debug("Prompt admitted: len=%d preview=%s", len(user_input), user_input[:80])
         events = await self._event_store.append(
             self._session_id,
-            [{"type": "prompt.admitted", "data": {"prompt": user_input}}],
+            [{"type": "prompt.admitted", "data": {"prompt": user_input, "message_id": message_id or _new_message_id()}}],
         )
         self._state = SessionProjector.project(
             await self._event_store.read(self._session_id)
         )
         return events
 
-    async def add_text(self, content: str) -> list[Event]:
+    async def add_text(self, content: str, message_id: str | None = None) -> list[Event]:
         """Append a text completion event (assistant response)."""
         logger.debug("Text added: len=%d", len(content))
         events = await self._event_store.append(
             self._session_id,
-            [{"type": "text.ended", "data": {"content": content}}],
+            [{"type": "text.ended", "data": {"content": content, "message_id": message_id or _new_message_id()}}],
         )
         self._state = SessionProjector.project(
             await self._event_store.read(self._session_id)
@@ -447,10 +557,19 @@ class SessionV2:
         return events
 
     async def update_metadata(
-        self, title: str | None = None, model: str | None = None, agent: str | None = None
+        self,
+        title: str | None = None,
+        model: str | None = None,
+        agent: str | None = None,
+        metadata: dict[str, object] | None = None,
+        provider: str | None = None,
     ) -> list[Event]:
         """Update session metadata."""
         data: dict[str, object] = {}
+        if provider is not None:
+            data["provider"] = provider
+        if metadata is not None:
+            data["metadata"] = metadata
         if title is not None:
             data["title"] = title
         if model is not None:
@@ -562,6 +681,132 @@ class SessionV2:
         self._state = SessionProjector.project(
             await self._event_store.read(self._session_id)
         )
+        return events
+
+    async def _reload(self) -> None:
+        self._state = SessionProjector.project(
+            await self._event_store.read(self._session_id)
+        )
+
+    async def find_message(self, message_id: str) -> tuple[int, int] | None:
+        """Locate a message by ID. Returns ``(index, event seq)`` or ``None``."""
+        self._state = SessionProjector.project(
+            await self._event_store.read(self._session_id)
+        )
+        for index, msg in enumerate(self.state.messages):
+            if msg.id == message_id and index < len(self.state.message_seqs):
+                return index, self.state.message_seqs[index]
+        return None
+
+    async def fork(self, before: str | None = None) -> SessionV2:
+        """Create a child session carrying this session's message history.
+
+        With ``before`` the copy stops right ahead of that message (exclusive).
+        Only message-bearing events are copied; the child gets its own
+        ``session.created`` recording ``parent_id`` and the fork boundary.
+        """
+        boundary_seq = 0
+        boundary: dict[str, object] | None = None
+        if before is not None:
+            found = await self.find_message(before)
+            if found is None:
+                msg = f"fork: message {before!r} not found in session {self._session_id}"
+                raise LookupError(msg)
+            boundary_seq = found[1]
+            boundary = {"type": "before", "messageID": before}
+        elif self.state.messages:
+            # No cut requested: the copy runs through the last message (OpenCode requires a boundary).
+            last_id = self.state.messages[-1].id
+            if isinstance(last_id, str):
+                boundary = {"type": "through", "messageID": last_id}
+        child_id = SessionID(str(time.time_ns()))
+        child = await self.create(
+            self._event_store,
+            model=self.state.model,
+            provider=self.state.provider,
+            title=self.state.title,
+            agent=self.state.agent,
+            workspace_id=self.state.workspace_id,
+            parent_id=str(self._session_id),
+            fork_boundary=boundary,
+            metadata=self.state.metadata,
+            session_id=child_id,
+        )
+        events = await self._event_store.read(self._session_id)
+        replay = [
+            {"type": e.type, "data": e.data}
+            for e in events
+            if e.type in _FORKED_EVENT_TYPES and (before is None or e.seq < boundary_seq)
+        ]
+        if replay:
+            await self._event_store.append(str(child_id), replay)
+            await child.refresh()
+        logger.info(
+            "Session forked: %s -> %s (%d events, boundary=%s)",
+            self._session_id, child_id, len(replay), boundary,
+        )
+        return child
+
+    async def stage_revert(self, message_id: str) -> dict[str, object]:
+        """Stage (or move) the reversible boundary. Nothing is truncated yet."""
+        if await self.find_message(message_id) is None:
+            msg = f"stage_revert: message {message_id!r} not found in session {self._session_id}"
+            raise LookupError(msg)
+        await self._event_store.append(
+            self._session_id, [{"type": "session.revert.staged", "data": {"messageID": message_id}}]
+        )
+        await self._reload()
+        return {"messageID": message_id}
+
+    async def commit_revert(self) -> list[Event]:
+        """Apply the staged revert: truncate history and drop queued input after it.
+
+        Every pending inbox item was queued after the boundary message, so
+        clearing the inbox cuts queued prompts at the reverted message's place.
+        """
+        staged = self.state.revert
+        if staged is None:
+            msg = f"commit_revert: no staged revert in session {self._session_id}"
+            raise LookupError(msg)
+        found = await self.find_message(str(staged.get("messageID", "")))
+        if found is None:
+            msg = f"commit_revert: staged message {staged.get('messageID')!r} not found"
+            raise LookupError(msg)
+        from cscode.core.session_input import InputInbox
+
+        events = await self.revert(found[1])
+        inbox = InputInbox(self._event_store, str(self._session_id))
+        await inbox.reload()
+        await inbox.clear()
+        return events
+
+    async def clear_revert(self) -> list[Event]:
+        """Drop the staged revert boundary without changing history."""
+        if self.state.revert is None:
+            return []
+        events = await self._event_store.append(
+            self._session_id, [{"type": "session.revert.cleared", "data": {}}]
+        )
+        await self._reload()
+        return events
+
+    async def set_archived(self, archived: bool) -> bool:
+        """Archive or restore the session. Returns False (and appends nothing) on a no-op."""
+        if archived == (self.state.archived_at > 0):
+            return False
+        await self._event_store.append(
+            self._session_id,
+            [{"type": "session.archived" if archived else "session.unarchived", "data": {}}],
+        )
+        await self._reload()
+        return True
+
+    async def mark_viewed(self, idle_ms: float) -> list[Event]:
+        """Record that a viewer saw the session up to the given idle transition."""
+        events = await self._event_store.append(
+            self._session_id, [{"type": "session.viewed", "data": {"idle": idle_ms}}]
+        )
+        await self._reload()
         return events
 
     async def edit_message(self, msg_index: int, new_content: str) -> list[Event]:

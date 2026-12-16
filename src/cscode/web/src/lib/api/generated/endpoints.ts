@@ -114,15 +114,10 @@ export const ENDPOINTS = {
 
 // ═══════════════════════════════════════════════════════
 // 手工补录段（MANUAL）— 生成脚本不覆盖以下内容
-// 用途：schema 缺失但前端实际调用的端点（如 /api/session 单数别名）
+// 用途：schema 缺失但前端实际调用的端点
 // 添加方式：直接在此处追加条目
+// 注意：不要把 /api/session/*（单数）加进来——那是 OpenCode 方言
+// （响应带 {data} 信封、变更返回 204），不能走 legacy 的 request<T>。
 // ═══════════════════════════════════════════════════════
 export const MANUAL_ENDPOINTS = {
-  listSessionAlias: { path: '/api/session', method: 'GET', needsBody: false },
-  createSessionAlias: { path: '/api/session', method: 'POST', needsBody: true },
-  deleteSessionAlias: { path: '/api/session/{session_id}', method: 'DELETE', needsBody: false },
-  updateSessionAlias: { path: '/api/session/{session_id}', method: 'PATCH', needsBody: true },
-  exportSessionAlias: { path: '/api/session/{session_id}/export', method: 'POST', needsBody: false },
-  importSessionAlias: { path: '/api/session/import', method: 'POST', needsBody: true },
-  sessionMessagesAlias: { path: '/api/session/{session_id}/messages', method: 'GET', needsBody: false },
 } as const satisfies Record<string, ApiEndpoint>;

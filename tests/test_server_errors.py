@@ -95,8 +95,8 @@ def test_session_404_response_has_tag_session_id_and_detail(client: TestClient) 
     body = resp.json()
     assert body["_tag"] == "SessionNotFoundError"
     assert body["sessionID"] == "9999999999999999999"
-    assert body["message"] == "Session not found"
-    assert body["detail"] == "Session not found"
+    assert body["message"] == "Session not found: 9999999999999999999"
+    assert body["detail"] == body["message"]
 
 
 def test_http_422_has_invalid_request_tag_without_kind(client: TestClient) -> None:
