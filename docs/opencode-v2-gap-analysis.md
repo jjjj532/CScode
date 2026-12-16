@@ -159,7 +159,7 @@
 | OpenCode 在线表 | CScode 对应表 | 状态 |
 |---|---|---|
 | session_v2 / session_message / session_part | sessions / messages | 对齐（CScode 消息非 part 级） |
-| session_inbox | 无独立表（`core/session_v2.py` 内存队列） | 半实现：重启丢队列 |
+| session_inbox | 无独立表，但 `InputInbox`（`core/session_input.py:45`）是**事件溯源**的：`input.queued/processed/cancelled/cleared` 与会话同聚合落 EventStore | 半实现：已持久化；缺幂等 item ID、`inbox.update`、steer/queue 优先级规则（C-1 核查修正，原判断「内存队列、重启丢队列」有误） |
 | instruction_blob / instruction_entry / instruction_state | 无（instruction 存事件） | 缺失 keyed instruction entries |
 | event / event_sequence | events / event_sequences | 对齐 |
 | permission | saved_rules | 对齐 |
@@ -192,7 +192,7 @@
 |---|---|---|---|---|
 | 1 | Session revert | `core/session.py:530` | 核心层有 `revert()`，HTTP 层无端点，UI 无法触达 | `session.revert.stage/commit/clear` + revert 处截断排队 steer（v2.5.1） |
 | 2 | Session fork | `acp/server.py:49-86` | 仅 ACP `fork_session` | `session.fork` HTTP + 从边界处 instruction state 起步（保留 prompt cache） |
-| 3 | Inbox 持久化 | `core/session_v2.py`（`admit`/`promote_*`） | 内存队列；无 `inbox.update`；无幂等 item ID | `session_inbox` 表、幂等准入、cancel/update、steer 优先级规则 |
+| 3 | Inbox 语义 | `core/session_input.py:45` `InputInbox`（事件溯源，已持久化）；`core/session_v2.py` 内存 steer/queue 结构 | 持久队列已有；无 `inbox.update`；无幂等 item ID；steer 优先级规则未对齐 | `session_inbox` 表、幂等准入、cancel/update、steer 优先级规则 |
 | 4 | Bash 超时 | `tools2/bash.py:16` 默认 30s；`:41-48` | `asyncio.wait_for` 超时 → 返回 `Command timed out` 错误，进程被终止 | v2.3.1：超时转后台继续跑并回报；`timeout: 0` = 默认 120s |
 | 5 | 后台 Shell 可观测 | BashTool 内联；`core/background_job.py` 通用 runner | 有 `/jobs` 但 shell 不是 job，无法查实时输出/停止 | `shell.*` 5 端点 + `session.shell.started/ended/exited` 事件 |
 | 6 | 持久 PTY | `POST /pty` + PTYManager | 单次创建，重启即丢 | `persistentPty.*` 11 端点：属 session、跨重启保留 scrollback、handoff/connectToken |

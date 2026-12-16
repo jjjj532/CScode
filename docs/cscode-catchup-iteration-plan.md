@@ -111,7 +111,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 
 #### C-2 Inbox 持久化与投递语义
 - **对齐目标**：`session_inbox` 表；`session.inbox.enqueued/delivered/cancelled/delivery.changed` 事件；`inbox.list/cancel/update`；幂等 item ID；steer/queue 优先级规则（`AGENTS.md` Session Core 第 2–5、8 条）。
-- **CScode 起点**：`core/session_v2.py` 内存队列（`admit` / `promote_steers` / `promote_next_queued`），重启即丢；无 `inbox.update`。
+- **CScode 起点**（C-1 核查修正）：`core/session_input.py:45` `InputInbox` 已是事件溯源的持久队列（`input.queued/processed/cancelled/cleared`），**不要重做持久化**；内存的是 `core/session_v2.py` 的 steer/queue 结构。真实缺口：无 `inbox.update`、无幂等 item ID、steer/queue 投递规则未对齐。
 - **任务**：
   1. 新表 `session_inbox(id, session_id, item_id, type, payload, delivery, status, created_at)`，`UNIQUE(session_id, item_id, type)` 实现幂等准入。
   2. `admit()` 改为写表 + 发事件；`SessionCoordinator` drain 时消费。
