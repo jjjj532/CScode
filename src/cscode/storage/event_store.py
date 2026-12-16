@@ -87,28 +87,41 @@ class EventStore:
             await self._db.conn.rollback()
             raise
 
-    # Note: `limit` truncates results; callers should check has_more or paginate.
     async def read(
         self, aggregate_id: str, after_seq: int = 0, limit: int = 1000
     ) -> list[Event]:
+        """Read every event after ``after_seq`` in seq order.
+
+        ``limit`` is only the page size: the store keeps paging until the
+        aggregate is exhausted, so projections never see a truncated history.
+        Every session projection (load, fork, revert, context epochs) goes
+        through here; a silent cap would drop the tail of long sessions.
+        """
         _start = time.monotonic()
-        logger.debug("Reading events for %s after_seq=%d limit=%d", aggregate_id, after_seq, limit)
-        cursor = await self._db.conn.execute(
-            "SELECT * FROM events WHERE aggregate_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
-            (aggregate_id, after_seq, limit),
-        )
-        rows = await cursor.fetchall()
-        result = [
-            Event(
-                id=r["id"],
-                aggregate_id=r["aggregate_id"],
-                seq=r["seq"],
-                type=r["type"],
-                data=json.loads(r["data"]),
-                created_at=r["created_at"],
+        result: list[Event] = []
+        cursor_seq = after_seq
+        while True:
+            cursor = await self._db.conn.execute(
+                "SELECT * FROM events WHERE aggregate_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+                (aggregate_id, cursor_seq, limit),
             )
-            for r in rows
-        ]
+            rows = list(await cursor.fetchall())
+            if not rows:
+                break
+            result.extend(
+                Event(
+                    id=r["id"],
+                    aggregate_id=r["aggregate_id"],
+                    seq=r["seq"],
+                    type=r["type"],
+                    data=json.loads(r["data"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            )
+            cursor_seq = int(rows[-1]["seq"])
+            if len(rows) < limit:
+                break
         logger.info("event_store.read aggregate=%s events=%d duration_ms=%.0f", aggregate_id, len(result), (time.monotonic() - _start) * 1000)
         return result
 
