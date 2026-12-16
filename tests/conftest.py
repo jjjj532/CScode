@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
+from collections.abc import Iterator
+from typing import Any
 
+import aiosqlite
 import pytest
 from pydantic import BaseModel
 
@@ -9,6 +13,53 @@ from cscode.tools2 import Tool, ToolRegistry, ToolResult
 from cscode.utils.logging import setup_logging
 
 setup_logging("DEBUG")
+
+# ---------------------------------------------------------------------------
+# Database hygiene
+# ---------------------------------------------------------------------------
+# aiosqlite runs a non-daemon worker thread per connection that only stops on
+# close()/stop(). When a test fails, pytest keeps the traceback (and with it every
+# fixture object) alive until interpreter shutdown, and the interpreter joins
+# non-daemon threads BEFORE it finalizes objects, so the connection's __del__
+# never runs and the whole pytest process hangs after printing its summary.
+# Stopping the connection does not need an event loop, so conftest stops each
+# one right after the test that opened it, and sweeps the rest at session end.
+
+_CONNECTIONS: weakref.WeakSet[aiosqlite.Connection] = weakref.WeakSet()
+_connect = aiosqlite.connect
+
+
+def _tracking_connect(*args: Any, **kwargs: Any) -> aiosqlite.Connection:
+    connection = _connect(*args, **kwargs)
+    _CONNECTIONS.add(connection)
+    return connection
+
+
+aiosqlite.connect = _tracking_connect  # type: ignore[assignment]
+
+
+def _stop(connection: aiosqlite.Connection) -> None:
+    # _running flips to False once a connection is closed or stopped already.
+    if getattr(connection, "_running", True):
+        connection.stop()
+
+
+@pytest.fixture(autouse=True)
+def _stop_databases_opened_by_the_test() -> Iterator[None]:
+    """Stop connections opened during this test once it is over.
+
+    Connections that already existed before the test (session-scoped fixtures)
+    are left alone and swept by pytest_sessionfinish.
+    """
+    before = set(_CONNECTIONS)
+    yield
+    for connection in set(_CONNECTIONS) - before:
+        _stop(connection)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    for connection in list(_CONNECTIONS):
+        _stop(connection)
 
 
 @pytest.fixture(scope="function")
