@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,23 +28,45 @@ class ExperimentalConfig:
     tools_v2: bool = False
     streaming: bool = True
     mcp: bool = False
+    all_flags: bool | None = None
+    """``experimental.all_flags``: turn on every non-opt-in-only flag when true."""
+    flags: dict[str, bool] = field(default_factory=dict)
+    """``experimental.<flag>`` settings, keyed by flag name."""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ExperimentalConfig:
         valid = set(cls.__dataclass_fields__)
         filtered = {k: v for k, v in data.items() if k in valid}
+        # Unknown boolean keys are feature flags (experimental.<flag>); keep them instead
+        # of dropping them, so a flag can be set from a config file or the saved config.
+        unknown_flags = {k: v for k, v in data.items() if k not in valid and isinstance(v, bool)}
+        if unknown_flags:
+            filtered["flags"] = dict(unknown_flags)
         config = cls(**filtered)
         object.__setattr__(config, "_explicit_fields", set(filtered))
         return config
 
+    def flatten(self) -> dict[str, Any]:
+        """Settings in config shape: flags sit next to the fixed keys, as they were read."""
+        flat = asdict(self)
+        flat.pop("flags", None)
+        if flat.get("all_flags") is None:
+            flat.pop("all_flags", None)
+        flat.update(self.flags)
+        return flat
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return self.flatten()
 
     def merge(self, other: ExperimentalConfig) -> ExperimentalConfig:
         merged = asdict(self)
         other_explicit: set[str] | None = getattr(other, "_explicit_fields", None)
         for k, v in asdict(other).items():
             if other_explicit is not None and k not in other_explicit:
+                continue
+            if k == "flags":
+                # Flags set by one layer must not erase flags set by another.
+                merged[k] = {**merged.get(k, {}), **v}
                 continue
             merged[k] = v
         return ExperimentalConfig(**merged)
@@ -379,6 +401,9 @@ class Config:
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
+        if self.experimental is not None:
+            # asdict would nest the flags under a "flags" key; the config shape is flat.
+            result["experimental"] = self.experimental.flatten()
         result.pop("api_key", None)
         return {
             k: v
@@ -407,6 +432,9 @@ class Config:
                     other_sub = getattr(other, k, None)
                     sub_explicit: set[str] | None = getattr(other_sub, "_explicit_fields", None) if other_sub is not None else None
                     base_sub_cls = _SUB_CONFIG_CLASSES[k]
+                    # Flags from different layers add up instead of replacing each other.
+                    if isinstance(v.get("flags"), dict) and isinstance(base_sub.get("flags"), dict):
+                        v = {**v, "flags": {**base_sub["flags"], **v["flags"]}}
                     if sub_explicit is not None:
                         merged[k] = base_sub_cls(
                             **{**base_sub, **{sk: sv for sk, sv in v.items() if sk in sub_explicit}}

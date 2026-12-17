@@ -147,7 +147,10 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **验收**：`sleep 300 && echo done` 在 30s 时转后台并立即返回 job id，120s 后父 session 收到 `done`；`GET /shell/:id/output` 实时可读；关闭重开桌面端后终端 scrollback 仍在。
 - **依赖**：C-3。**复杂度**：L。
 
-#### C-5 上下文韧性
+#### C-5 上下文韧性 ｜ 用户决定不暂缓（2026-12-17），进行中
+
+> **核查事实（实现时必须面对）**：① 服务器里的 `Compactor` 没有接入摘要器（`app.py` lifespan 中 `Compactor(_db, _event_store, _projector)` 不传 `summarizer`），当前「压缩」只是用占位文本替换旧上下文；② token 口径的 overflow 需要各模型的上下文窗口大小，而 models.dev 目录属 C-16；③ 开发者曾建议与 C-2b 一并暂缓，**用户决定现在做**：摘要器可注入，测试用假摘要器，真实摘要效果与触发时机登记在 spec §4.3 待续费后补验。
+
 - **对齐目标**：后台压缩默认开（v2.3.1）、`compaction.buffer` 百分比（v2.2.5）、媒体/负载恢复（v2.4.6：provider 拒绝过多附件或超大 body 时先裁剪旧内联媒体再压缩）、`session.contextUsage/contextRaw/diff`。
 - **CScode 起点**：`server/app.py:351` Compactor；`_auto_compact` fire-and-forget（D-04 时已知与 SSE 竞争资源）；`core/session.py:743` `check_overflow` 基于 `len(messages)` 非 token。
 - **任务**：
@@ -163,6 +166,8 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 ### Batch B — 工具生态
 
 #### C-6 MCP 管理端点与断线韧性
+
+> **评审提醒（C-11）**：MCP Apps 的 experimental 端点受 `mcp_apps` flag 门控且**默认关**（OpenCode：off unless `mcp_apps` is on），上线时默认不可达是预期行为。读取 flag 统一经 `cscode.core.flag.states_for()`，不要直接读环境变量。
 - **对齐目标**：`mcp.list/add/remove/connect/disconnect/resource.catalog/clientToken/client` + experimental `mcp.app.resource/call`（v2.5.0）；断线保留工具、下次调用重连、新 session 用保存的工具列表启动（v2.4.5）；跨目录连接池 `pool: false` 可关（v2.5.0）。
 - **CScode 起点**：`mcp/`（client/server/auth）模块存在；**0 个 HTTP 端点**；断线即丢工具。
 - **任务**：
@@ -227,7 +232,9 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 
 ### Batch C — 平台
 
-#### C-11 Feature Flags + Experimental API 规范落地
+#### C-11 Feature Flags + Experimental API 规范落地 ｜ 已实现并通过评审 2026-12-17（Approve，待提交）
+
+> 设计与实施记录：`docs/plans/c-11-feature-flags-design.md`。环境变量为 `CSCODE_FLAGS`；渠道由 `CSCODE_CHANNEL` 或源码检出判定。
 - **对齐目标**：`packages/schema/src/config/flag.ts`、`Flag.enabled("<key>")`、`OPENCODE_FLAGS=all,-key`、`experimental.<key>: true`；dev 默认开 / release 默认关 / `optInOnly` 需显式开；`GET /experimental/flag`。
 - **CScode 起点**：无（grep `flag` 仅命中 `git worktree` 参数名）。
 - **任务**：`schema/flags.py` 注册表（key + description + optInOnly）；`core/flag.py` `enabled()`；`Config.experimental: dict`；环境变量 `CSCODE_FLAGS`；端点；pytest 中默认全开。

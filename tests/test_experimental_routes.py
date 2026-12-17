@@ -43,3 +43,23 @@ def test_description_wording_matches_opencode_group_comment() -> None:
     # Review F-6: OpenCode words it "without compatibility guarantees"
     # (protocol/src/groups/experimental.ts: server.experimental).
     assert EXPERIMENTAL_DESCRIPTION == "Experimental: without compatibility guarantees."
+
+
+# ── C-11: GET /api/experimental/flag ───────────────────────────────────────
+
+
+def test_flag_endpoint_returns_a_bare_record_of_ui_flags(client: TestClient) -> None:
+    body = client.get("/api/experimental/flag").json()
+    assert set(body) == {"mcp_apps"}
+    assert isinstance(body["mcp_apps"], bool)
+
+
+def test_flag_endpoint_follows_the_channel_and_the_environment(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CSCODE_CHANNEL", "release")
+    assert client.get("/api/experimental/flag").json() == {"mcp_apps": False}
+    monkeypatch.setenv("CSCODE_FLAGS", "mcp_apps")
+    assert client.get("/api/experimental/flag").json() == {"mcp_apps": True}
+    monkeypatch.setenv("CSCODE_FLAGS", "all,-mcp_apps")
+    assert client.get("/api/experimental/flag").json() == {"mcp_apps": False}
