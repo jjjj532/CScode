@@ -36,7 +36,7 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 
 ### 4.1 每个迭代通用
 - TDD：先失败测试后实现；`pytest tests/ && mypy src/ && ruff check src/` 全绿
-- 至少 1 条真实 LLM 链路（kimi-k2.6 @ 千帆）；涉及 MCP 用真实 stdio server
+- 至少 1 条真实 LLM 链路（kimi-k2.6 @ 千帆）；涉及 MCP 用真实 stdio server。**2026-12-17 用户决定：Token Plan 暂不续费，本条暂缓执行**——依赖真实 LLM 的验收项必须登记到 §4.3，不得省略、不得以单测通过代替
 - 新端点先落 `/api/experimental/<group>/...`，响应字段名与 OpenCode 对应端点一致（附 diff）
 - 现有 2,705 个测试与 `ui_full_test.py` 不退化
 - 迭代报告写 `openspec/reports/`，loop-state 归档 `.opencode/loop-state/`，metrics 追加一行
@@ -58,6 +58,16 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | C-17 | Desktop + TUI + CLI 三端 `/api/health` 同一 pid；扫码配对后可发 prompt |
 | C-21 | `cs run --message "..." --format json` 输出字段与 OpenCode 一致；`cs stats --json` 与 sqlite 直查一致 |
 
+### 4.3 暂缓的真实 LLM 验收登记（续费后集中补跑）
+
+| 迭代 | 暂缓项 | 当前替代证据 |
+|---|---|---|
+| C-0 | 成功路径下 `text.delta` / `text.ended` / `tool.*` 事件的 `event` 双写 | `stamp()` 映射单测；真实流仅在 403 错误路径上验证了 5 种事件 |
+| C-1 | 会话级 `switchModel` 在真实推理中生效；真实运行下的 `Info.time.busy/idle`、`outcome` | `_config_for_session` 单测；403 路径验证了 `busy/idle` 的投影 |
+| C-2b | steer 在步边界生效；重启后未投递项继续执行 | 未开始 |
+
+补跑条件：Token Plan 续费或更换可用 provider。补跑时逐项销账并在本表标注日期。
+
 ## 5. 决策记录
 
 | # | 事项 | 决定 | 状态 |
@@ -67,6 +77,9 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | 3 | Code Mode 默认值 | **直接默认 on**，不做 off 过渡；flag 保留 | ✅ 已确认 |
 | 4 | 路径策略 | 别名层，不破坏现有 UI | ✅ 已确认 |
 | 5 | OpenCode 自有云 | 跳过 | ✅ 已确认 |
+| 6 | 真实 LLM 验收 | Token Plan 暂不续费；依赖项登记暂缓（§4.3） | ✅ 用户决定 2026-12-17 |
+| 7 | C-2 范围 | 拆为 2a（inbox 模型 + 端点 + outcome 修复）与 2b（执行模型）；设计 `docs/plans/c-2-inbox-design.md` §5 的 5 个决策点全部确认 | ✅ 用户确认 2026-12-17 |
+| — | 门禁 | `Task Approved`：**仅 C-2a**；C-2b 需单独批准 | ✅ 2026-12-17 |
 
 Code Mode 说明见 `docs/cscode-catchup-iteration-plan.md` §7.1。
 

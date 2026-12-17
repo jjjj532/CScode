@@ -109,7 +109,9 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **验收**：fork 后子 session 历史与父一致且可独立对话（真实 LLM）；revert commit 后 `GET /inbox` 为空、后续 prompt 不含被回退消息；stats 与 sqlite 直查一致。
 - **依赖**：C-0。**复杂度**：M。
 
-#### C-2 Inbox 持久化与投递语义
+#### C-2 Inbox 与投递语义 ｜ 设计完成 2026-12-16，未实现
+
+> 设计文档：`docs/plans/c-2-inbox-design.md`。核查结论：CScode 的 `InputInbox` 已是事件溯源的持久队列，但**没有任何生产代码消费它**（`dequeue` 仅测试调用）；真正的执行路径 `chat_stream` 从不读 inbox。所以 C-2 的实质是建「准入与执行分离」的投递路径，范围远超 L，**拆为 C-2a**（inbox 模型 + OpenCode 端点 + outcome 修复，不动执行路径）**与 C-2b**（`SessionExecution` drain 循环 + 事件总线 + `/api/event` + claim 恢复）。验收标准见设计文档 §4。
 - **对齐目标**：`session_inbox` 表；`session.inbox.enqueued/delivered/cancelled/delivery.changed` 事件；`inbox.list/cancel/update`；幂等 item ID；steer/queue 优先级规则（`AGENTS.md` Session Core 第 2–5、8 条）。
 - **CScode 起点**（C-1 核查修正）：`core/session_input.py:45` `InputInbox` 已是事件溯源的持久队列（`input.queued/processed/cancelled/cleared`），**不要重做持久化**；内存的是 `core/session_v2.py` 的 steer/queue 结构。真实缺口：无 `inbox.update`、无幂等 item ID、steer/queue 投递规则未对齐。
 - **任务**：
