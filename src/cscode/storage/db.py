@@ -38,6 +38,7 @@ def _get_migration_registry() -> MigrationRegistry:
         reg.register(Migration(11, "create audit_logs table", _migration_011, _noop))
         reg.register(Migration(12, "create error_logs table", _migration_012, _noop))
         reg.register(Migration(13, "add baseline column to context_epochs", _migration_013, _noop))
+        reg.register(Migration(14, "create inbox_items unique index", _migration_014, _noop))
         _migration_registry = reg
     return _migration_registry
 
@@ -59,6 +60,35 @@ class Database:
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.execute("PRAGMA busy_timeout=5000")
         await self._run_migrations()
+        await self._backfill_inbox_items()
+
+    async def _backfill_inbox_items(self) -> None:
+        """Rebuild the inbox ID index from the event stream.
+
+        ``inbox_items`` enforces that an inbox item ID is unique across every
+        session (OpenCode rejects a reuse with 409). It is a derived index, so it
+        is rebuilt from the events on every start: that covers sessions written
+        before the table existed and anything the index might have missed.
+        """
+        await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO inbox_items (item_id, session_id, item_type, created_at)
+            SELECT json_extract(data, '$.id'), aggregate_id,
+                   COALESCE(json_extract(data, '$.item.type'), 'user'), created_at
+            FROM events
+            WHERE type IN ('session.inbox.enqueued', 'input.queued')
+              AND json_extract(data, '$.id') IS NOT NULL
+            """
+        )
+        await self.conn.execute(
+            """
+            INSERT OR IGNORE INTO inbox_items (item_id, session_id, item_type, created_at)
+            SELECT json_extract(data, '$.message_id'), aggregate_id, 'user', created_at
+            FROM events
+            WHERE type = 'prompt.admitted' AND json_extract(data, '$.message_id') IS NOT NULL
+            """
+        )
+        await self.conn.commit()
 
     async def _run_migrations(self) -> None:
         runner = MigrationRunner(self.conn, _get_migration_registry())
@@ -293,6 +323,21 @@ async def _migration_013(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE context_epochs ADD COLUMN baseline TEXT NOT NULL DEFAULT ''")
     except Exception:
         pass  # column already exists
+
+
+async def _migration_014(conn: aiosqlite.Connection) -> None:
+    # Inbox item IDs are message IDs and must be unique across all sessions; the
+    # primary key is what makes EventStore.claim_inbox_item atomic.
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS inbox_items (
+            item_id     TEXT PRIMARY KEY,
+            session_id  TEXT NOT NULL,
+            item_type   TEXT NOT NULL DEFAULT 'user',
+            created_at  REAL NOT NULL
+        )
+    """)
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_inbox_items_session ON inbox_items(session_id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_events_type ON events(type)")
 
 
 async def _migration_008(conn: aiosqlite.Connection) -> None:

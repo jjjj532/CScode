@@ -9,11 +9,11 @@ Tests cover:
 
 from __future__ import annotations
 
-import time
+from pathlib import Path
 
 import pytest
 
-from cscode.core.session_input import InputInbox, QueuedInput
+from cscode.core.session_input import InputInbox
 from cscode.storage.db import Database
 from cscode.storage.event_store import Event, EventStore
 
@@ -318,3 +318,177 @@ class TestInputInboxMethods:
         assert inbox_a.state.pending[0].content == "A only"
         assert len(inbox_b.state.pending) == 1
         assert inbox_b.state.pending[0].content == "B only"
+
+
+# ── C-2a: OpenCode inbox events, idempotent admission, delivery changes ────
+
+
+class TestOpenCodeInboxEvents:
+    """Event names and item shape follow OpenCode's session.inbox.* vocabulary."""
+
+    @pytest.mark.asyncio
+    async def test_enqueue_emits_session_inbox_enqueued_with_item(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        inp = await inbox.enqueue("hi", files=["a.txt"])
+        events = await event_store.read("sess_oc")
+        assert events[-1].type == "session.inbox.enqueued"
+        assert events[-1].data == {
+            "id": inp.id,
+            "item": {"type": "user", "payload": {"text": "hi", "files": ["a.txt"]}, "delivery": "steer"},
+        }
+        assert (inp.type, inp.delivery) == ("user", "steer")
+
+    @pytest.mark.asyncio
+    async def test_delivery_can_be_queued(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        queued = await inbox.enqueue("later", delivery="queue")
+        assert queued.delivery == "queue"
+        assert inbox.state.pending[0].delivery == "queue"
+
+    @pytest.mark.asyncio
+    async def test_enqueue_with_caller_id_is_idempotent(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        first = await inbox.enqueue("original", item_id="msg_01")
+        again = await inbox.enqueue("changed payload", item_id="msg_01")
+        assert again.id == first.id == "msg_01"
+        assert again.content == "original"
+        assert len(inbox.state.pending) == 1
+        assert [e.type for e in await event_store.read("sess_oc")] == ["session.inbox.enqueued"]
+
+    @pytest.mark.asyncio
+    async def test_delivered_items_stay_idempotent_on_retry(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        await inbox.enqueue("original", item_id="msg_01")
+        dequeued = await inbox.dequeue()
+        assert dequeued is not None and dequeued.id == "msg_01"
+        again = await inbox.enqueue("retry", item_id="msg_01")
+        assert again.content == "original"
+        assert inbox.state.pending == ()
+
+    @pytest.mark.asyncio
+    async def test_id_reused_for_another_item_type_conflicts(self, event_store: EventStore) -> None:
+        from cscode.core.session_input import InboxConflictError
+
+        inbox = InputInbox(event_store, "sess_oc")
+        await inbox.enqueue("as user", item_id="msg_01")
+        with pytest.raises(InboxConflictError):
+            await inbox.enqueue("as synthetic", item_id="msg_01", item_type="synthetic")
+
+    @pytest.mark.asyncio
+    async def test_update_delivery_only_for_pending_items(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        inp = await inbox.enqueue("later", delivery="queue")
+        assert await inbox.update_delivery(inp.id, "steer") is True
+        assert inbox.state.pending[0].delivery == "steer"
+        events = await event_store.read("sess_oc")
+        assert events[-1].type == "session.inbox.delivery.changed"
+        assert events[-1].data == {"id": inp.id, "delivery": "steer"}
+
+        await inbox.cancel(inp.id)
+        assert await inbox.update_delivery(inp.id, "queue") is False
+
+    @pytest.mark.asyncio
+    async def test_cancel_and_clear_emit_one_cancelled_event_per_item(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        await inbox.enqueue("one")
+        await inbox.enqueue("two")
+        await inbox.enqueue("three")
+        assert await inbox.clear() == 3
+        types = [e.type for e in await event_store.read("sess_oc")]
+        assert types == ["session.inbox.enqueued"] * 3 + ["session.inbox.cancelled"] * 3
+
+    @pytest.mark.asyncio
+    async def test_dequeue_emits_session_inbox_delivered(self, event_store: EventStore) -> None:
+        inbox = InputInbox(event_store, "sess_oc")
+        inp = await inbox.enqueue("hi")
+        dequeued = await inbox.dequeue()
+        assert dequeued is not None and dequeued.id == inp.id
+        assert (await event_store.read("sess_oc"))[-1].type == "session.inbox.delivered"
+        assert inbox.state.pending == ()
+
+    def test_legacy_and_new_events_project_together(self) -> None:
+        state = InputInbox.project(
+            [
+                Event("s", 1, "input.queued", {"id": "inp_old", "content": "legacy", "files": []}, 1.0),
+                Event("s", 2, "session.inbox.enqueued",
+                      {"id": "msg_new", "item": {"type": "user", "payload": {"text": "new"}, "delivery": "steer"}}, 2.0),
+                Event("s", 3, "session.inbox.delivery.changed", {"id": "msg_new", "delivery": "queue"}, 3.0),
+                Event("s", 4, "input.cleared", {}, 4.0),
+                Event("s", 5, "session.inbox.enqueued",
+                      {"id": "msg_last", "item": {"type": "user", "payload": {"text": "last"}, "delivery": "queue"}}, 5.0),
+            ]
+        )
+        assert [p.id for p in state.pending] == ["msg_last"]
+        assert set(state.admitted) == {"inp_old", "msg_new", "msg_last"}
+
+
+# ── C-2a review: inbox item IDs are unique across sessions ─────────────────
+
+
+class TestInboxIdsAreGloballyUnique:
+    """OpenCode: reusing an inbox item ID in another session fails with 409."""
+
+    @pytest.mark.asyncio
+    async def test_id_reused_in_another_session_conflicts(self, event_store: EventStore) -> None:
+        from cscode.core.session_input import InboxConflictError
+
+        first = InputInbox(event_store, "sess_a")
+        second = InputInbox(event_store, "sess_b")
+        await first.enqueue("mine", item_id="msg_shared")
+        with pytest.raises(InboxConflictError):
+            await second.enqueue("theirs", item_id="msg_shared")
+        await second.reload()
+        assert second.state.pending == ()
+        assert [p.id for p in first.state.pending] == ["msg_shared"]
+
+    @pytest.mark.asyncio
+    async def test_same_id_in_the_owning_session_stays_idempotent_across_sessions(
+        self, event_store: EventStore
+    ) -> None:
+        first = InputInbox(event_store, "sess_a")
+        second = InputInbox(event_store, "sess_b")
+        await first.enqueue("mine", item_id="msg_shared")
+        await second.enqueue("theirs", item_id="msg_theirs")
+        again = await first.enqueue("changed", item_id="msg_shared")
+        assert again.content == "mine"
+
+    @pytest.mark.asyncio
+    async def test_claim_is_released_when_the_event_cannot_be_appended(
+        self, event_store: EventStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        inbox = InputInbox(event_store, "sess_a")
+        original = event_store.append
+
+        async def failing_append(aggregate_id: str, events: list[dict[str, object]]) -> list[Event]:
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr(event_store, "append", failing_append)
+        with pytest.raises(RuntimeError):
+            await inbox.enqueue("x", item_id="msg_retry")
+        monkeypatch.setattr(event_store, "append", original)
+        assert (await inbox.enqueue("x", item_id="msg_retry")).id == "msg_retry"
+
+    @pytest.mark.asyncio
+    async def test_index_is_backfilled_from_events_written_before_the_index(
+        self, tmp_path: Path
+    ) -> None:
+        from cscode.core.session_input import InboxConflictError
+
+        db_path = tmp_path / "backfill.db"
+        db = Database(str(db_path))
+        await db.init()
+        old = EventStore(db)
+        await old.append("sess_old", [{"type": "input.queued", "data": {"id": "inp_old", "content": "legacy", "files": []}}])
+        await old.append("sess_old", [{"type": "prompt.admitted", "data": {"prompt": "m", "message_id": "msg_taken"}}])
+        await db.close()
+
+        reopened = Database(str(db_path))
+        await reopened.init()
+        try:
+            inbox = InputInbox(EventStore(reopened), "sess_new")
+            for taken in ("inp_old", "msg_taken"):
+                with pytest.raises(InboxConflictError):
+                    await inbox.enqueue("x", item_id=taken)
+            assert (await inbox.enqueue("x", item_id="msg_fresh")).id == "msg_fresh"
+        finally:
+            await reopened.close()

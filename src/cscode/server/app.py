@@ -14,6 +14,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import sys
 import time
 import traceback
@@ -852,9 +853,16 @@ async def chat_stream(request: Request) -> StreamingResponse:
                 data["session_id"] = str(session_v2.session_id)
                 return f"data: {json.dumps(stamp(data))}\n\n"
 
+            # An LLM failure arrives as an `error` event, not as an exception, so the
+            # run's outcome has to be read off the event stream.
+            run_error: list[str] = []
+
             async def on_event(event: LLMEvent) -> None:
                 sse_event = _llm_event_to_dict(event)
                 sse_event["session_id"] = str(session_v2.session_id)
+                if sse_event.get("type") == "error":
+                    data = sse_event.get("data")
+                    run_error.append(str(data.get("content", "LLM error")) if isinstance(data, dict) else "LLM error")
                 await queue.put(sse_event)
                 evt_type = sse_event.get("type", "")
                 if isinstance(evt_type, str) and evt_type in PERSIST_EVENT_TYPES:
@@ -1047,7 +1055,10 @@ async def chat_stream(request: Request) -> StreamingResponse:
 
                     try:
                         response = agent_task.result()
-                        await session_v2.mark_run_complete()
+                        if run_error:
+                            await session_v2.mark_run_error(run_error[0][:200])
+                        else:
+                            await session_v2.mark_run_complete()
                         for fname in _collect_new_artifacts(before):
                             yield _e({"type": "file_created", "data": {"filename": fname}})
                         if not response:
@@ -2707,15 +2718,24 @@ print(f"Saved to {output_path}")
 # ---------------------------------------------------------------------------
 
 
+def _route_shape(path: str) -> str:
+    """Path relative to /api with every parameter wildcarded.
+
+    Routing ignores parameter names, so ``/session/{sessionID}/inbox/{inboxID}``
+    and ``/session/{session_id}/inbox/{input_id}`` are the same route.
+    """
+    return re.sub(r"\{[^}]+\}", "{}", path.removeprefix("/api"))
+
+
 def _claimed_by_opencode_dialect() -> set[tuple[str, str]]:
-    """(path relative to /api, method) pairs served by the OpenCode-dialect router."""
+    """(route shape, method) pairs served by the OpenCode-dialect router."""
     claimed: set[tuple[str, str]] = set()
     for route in oc_session_router.routes:
         path = getattr(route, "path", None)
         methods = getattr(route, "methods", None) or ()
         if isinstance(path, str):
             for method in methods:
-                claimed.add((path.removeprefix("/api").replace("{sessionID}", "{session_id}"), method))
+                claimed.add((_route_shape(path), method))
     return claimed
 
 
@@ -2745,7 +2765,7 @@ def _register_session_aliases() -> None:
         if alias_path == path:
             continue
         for method in methods:
-            if (alias_path.removeprefix("/api"), method) in claimed:
+            if (_route_shape(alias_path), method) in claimed:
                 continue
             api_router.add_api_route(
                 alias_path,

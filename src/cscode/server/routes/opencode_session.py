@@ -20,6 +20,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Request, Response
 
 from cscode.core.session import SessionLockManager, SessionState, SessionV2
+from cscode.core.session_input import DELIVERY_MODES, STEER, InboxConflictError, InputInbox
 from cscode.schema.ids import SessionID
 from cscode.server.errors import ApiError
 from cscode.server.session_stats import compute_session_stats
@@ -386,6 +387,109 @@ async def clear_revert(sessionID: str) -> Response:
     _require_idle(sessionID)
     await session.clear_revert()
     return _no_content()
+
+
+# ── prompt admission and inbox (C-2a) ─────────────────────────────────────
+# Admission only: nothing delivers these items until C-2b wires the drain loop.
+# `resume` is accepted and has no effect yet.
+
+
+def _inbox(session_id: str) -> InputInbox:
+    if state.event_store is None:
+        raise ApiError(503, "ServiceUnavailableError", "Server not initialized")
+    return InputInbox(state.event_store, session_id)
+
+
+@oc_session_router.post("/session/{sessionID}/prompt")
+async def prompt(sessionID: str, body: dict[str, Any]) -> dict[str, Any]:
+    await _load(sessionID)
+    text = body.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ApiError(400, "InvalidRequestError", "text is required", field="text")
+    delivery = body.get("delivery", STEER)
+    if delivery not in DELIVERY_MODES:
+        raise ApiError(400, "InvalidRequestError", "delivery must be 'steer' or 'queue'", field="delivery")
+    files = body.get("files")
+    if files is not None and (not isinstance(files, list) or not all(isinstance(f, str) for f in files)):
+        # OpenCode sends FileAttachment objects here. Stringifying them would store
+        # garbage, and real attachment support belongs with blob storage (C-14).
+        raise ApiError(
+            400,
+            "InvalidRequestError",
+            "files must be a list of file paths; inline attachments are not supported yet",
+            field="files",
+        )
+    metadata = body.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise ApiError(400, "InvalidRequestError", "metadata must be an object", field="metadata")
+    item_id = body.get("id")
+    if item_id is not None and not isinstance(item_id, str):
+        raise ApiError(400, "InvalidRequestError", "id must be a string", field="id")
+
+    inbox = _inbox(sessionID)
+    try:
+        item = await inbox.enqueue(
+            text,
+            [str(f) for f in files] if files else None,
+            item_id=item_id,
+            delivery=delivery,
+            metadata=metadata,
+        )
+    except InboxConflictError as e:
+        raise ApiError(409, "ConflictError", str(e)) from e
+    return {"data": inbox.to_info(item)}
+
+
+@oc_session_router.get("/session/{sessionID}/inbox")
+async def list_inbox(sessionID: str) -> dict[str, Any]:
+    await _load(sessionID)
+    inbox = _inbox(sessionID)
+    await inbox.reload()
+    return {"data": [inbox.to_info(item) for item in inbox.state.pending]}
+
+
+@oc_session_router.delete("/session/{sessionID}/inbox/{inboxID}")
+async def cancel_inbox_item(sessionID: str, inboxID: str) -> Response:
+    await _load(sessionID)
+    inbox = _inbox(sessionID)
+    await inbox.reload()
+    # Unavailable items are a no-op, as in OpenCode.
+    await inbox.cancel(inboxID)
+    return _no_content()
+
+
+@oc_session_router.patch("/session/{sessionID}/inbox/{inboxID}")
+async def update_inbox_item(sessionID: str, inboxID: str, body: dict[str, Any]) -> Response:
+    await _load(sessionID)
+    delivery = body.get("delivery")
+    if delivery not in DELIVERY_MODES:
+        raise ApiError(400, "InvalidRequestError", "delivery must be 'steer' or 'queue'", field="delivery")
+    inbox = _inbox(sessionID)
+    await inbox.reload()
+    if not await inbox.update_delivery(inboxID, delivery):
+        raise ApiError(
+            409,
+            "ConflictError",
+            f"Pending input cannot change to {delivery}",
+            inboxID=inboxID,
+        )
+    return _no_content()
+
+
+@oc_session_router.post("/session/{sessionID}/interrupt")
+async def interrupt_session(sessionID: str, resume: bool | None = None) -> dict[str, Any]:
+    """Stop the session's agent if it runs in this process. Response is not enveloped.
+
+    ``resume`` asks execution to pick up pending steers after the interrupt. It is
+    part of OpenCode's contract and only takes effect once delivery is decoupled
+    from the request (C-2b).
+    """
+    await _load(sessionID)
+    task = state.active_agent_tasks.get(sessionID)
+    interrupted = task is not None and not task.done()
+    if interrupted:
+        await _interrupt_and_wait([sessionID])
+    return {"interrupted": interrupted}
 
 
 # ── stats (experimental, aggregates every session) ────────────────────────

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import time
 from typing import Any, AsyncIterator
 
@@ -124,6 +125,35 @@ class EventStore:
                 break
         logger.info("event_store.read aggregate=%s events=%d duration_ms=%.0f", aggregate_id, len(result), (time.monotonic() - _start) * 1000)
         return result
+
+    async def claim_inbox_item(self, item_id: str, aggregate_id: str, item_type: str) -> tuple[str, str] | None:
+        """Reserve ``item_id`` for ``aggregate_id``; return the current owner if it is taken.
+
+        Inbox item IDs are message IDs and must be unique across every session
+        (OpenCode rejects a reuse with 409). The ``inbox_items`` primary key makes
+        the reservation atomic. Returns ``None`` when the reservation succeeded,
+        otherwise ``(session_id, item_type)`` of the item that already holds the ID.
+        """
+        try:
+            await self._db.conn.execute(
+                "INSERT INTO inbox_items (item_id, session_id, item_type, created_at) VALUES (?, ?, ?, ?)",
+                (item_id, aggregate_id, item_type, time.time()),
+            )
+        except sqlite3.IntegrityError:
+            await self._db.conn.rollback()
+            cursor = await self._db.conn.execute(
+                "SELECT session_id, item_type FROM inbox_items WHERE item_id = ?",
+                (item_id,),
+            )
+            row = await cursor.fetchone()
+            return (str(row[0]), str(row[1])) if row else (aggregate_id, item_type)
+        await self._db.conn.commit()
+        return None
+
+    async def release_inbox_item(self, item_id: str) -> None:
+        """Give back a reservation whose event could not be appended."""
+        await self._db.conn.execute("DELETE FROM inbox_items WHERE item_id = ?", (item_id,))
+        await self._db.conn.commit()
 
     async def scan_events_global(
         self, after_id: int = 0, limit: int = 100

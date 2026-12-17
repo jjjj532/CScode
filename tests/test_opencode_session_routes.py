@@ -326,3 +326,111 @@ def test_list_order_parameter(client: TestClient) -> None:
     assert asc == [first, second]
     assert client.get("/api/session?order=sideways").status_code == 422
 
+
+
+# ── C-2a: prompt admission and inbox (OpenCode session.inbox.*) ───────────
+
+
+def _prompt(client: TestClient, sid: str, **payload: object) -> object:
+    return client.post(f"/api/session/{sid}/prompt", json=payload)
+
+
+def test_prompt_admits_a_user_item_and_returns_it(client: TestClient) -> None:
+    sid = _new(client)
+    resp = _prompt(client, sid, text="hello", files=["a.txt"])
+    assert resp.status_code == 200
+    item = resp.json()["data"]
+    assert set(item) == {"id", "sessionID", "time", "type", "payload", "delivery"}
+    assert item["sessionID"] == sid and item["type"] == "user" and item["delivery"] == "steer"
+    assert item["payload"]["text"] == "hello" and item["payload"]["files"] == ["a.txt"]
+    assert item["time"]["created"] > 0
+
+
+def test_prompt_with_same_id_returns_the_original_item(client: TestClient) -> None:
+    sid = _new(client)
+    first = _prompt(client, sid, id="msg_01", text="first").json()["data"]
+    again = _prompt(client, sid, id="msg_01", text="second").json()["data"]
+    assert again == first
+    assert [i["id"] for i in client.get(f"/api/session/{sid}/inbox").json()["data"]] == ["msg_01"]
+
+
+def test_prompt_validation(client: TestClient) -> None:
+    sid = _new(client)
+    missing = _prompt(client, sid)
+    assert missing.status_code == 400
+    assert missing.json()["_tag"] == "InvalidRequestError" and missing.json()["field"] == "text"
+    assert _prompt(client, sid, text="x", delivery="later").status_code == 400
+    unknown = _prompt(client, "9999999999999999999", text="x")
+    assert unknown.status_code == 404 and unknown.json()["_tag"] == "SessionNotFoundError"
+
+
+def test_inbox_list_is_oldest_first(client: TestClient) -> None:
+    sid = _new(client)
+    for text in ("one", "two", "three"):
+        _prompt(client, sid, text=text)
+    listed = client.get(f"/api/session/{sid}/inbox").json()["data"]
+    assert [i["payload"]["text"] for i in listed] == ["one", "two", "three"]
+    assert client.get("/api/session/9999999999999999999/inbox").status_code == 404
+
+
+def test_inbox_cancel_is_204_and_a_no_op_when_unavailable(client: TestClient) -> None:
+    sid = _new(client)
+    item = _prompt(client, sid, text="bye").json()["data"]
+    assert client.delete(f"/api/session/{sid}/inbox/{item['id']}").status_code == 204
+    assert client.get(f"/api/session/{sid}/inbox").json()["data"] == []
+    assert client.delete(f"/api/session/{sid}/inbox/{item['id']}").status_code == 204
+    assert client.delete(f"/api/session/{sid}/inbox/msg_never_enqueued").status_code == 204
+
+
+def test_inbox_update_changes_delivery_of_a_pending_item(client: TestClient) -> None:
+    sid = _new(client)
+    item = _prompt(client, sid, text="later", delivery="steer").json()["data"]
+    assert client.patch(f"/api/session/{sid}/inbox/{item['id']}", json={"delivery": "queue"}).status_code == 204
+    assert client.get(f"/api/session/{sid}/inbox").json()["data"][0]["delivery"] == "queue"
+
+    bad = client.patch(f"/api/session/{sid}/inbox/{item['id']}", json={"delivery": "whenever"})
+    assert bad.status_code == 400
+    client.delete(f"/api/session/{sid}/inbox/{item['id']}")
+    gone = client.patch(f"/api/session/{sid}/inbox/{item['id']}", json={"delivery": "steer"})
+    assert gone.status_code == 409 and gone.json()["_tag"] == "ConflictError"
+
+
+def test_interrupt_reports_whether_a_run_was_stopped(client: TestClient) -> None:
+    sid = _new(client)
+    idle = client.post(f"/api/session/{sid}/interrupt")
+    assert idle.status_code == 200 and idle.json() == {"interrupted": False}
+    assert client.post("/api/session/9999999999999999999/interrupt").status_code == 404
+
+
+def test_legacy_inbox_endpoints_share_the_store(client: TestClient) -> None:
+    sid = _new(client)
+    assert client.post(f"/api/sessions/{sid}/inbox", json={"content": "legacy"}).status_code == 201
+    listed = client.get(f"/api/session/{sid}/inbox").json()["data"]
+    assert [(i["type"], i["delivery"], i["payload"]["text"]) for i in listed] == [("user", "steer", "legacy")]
+
+
+# ── C-2a review: cross-session ID reuse, attachment objects, interrupt?resume ──
+
+
+def test_prompt_id_reused_in_another_session_is_409(client: TestClient) -> None:
+    first, second = _new(client), _new(client)
+    assert _prompt(client, first, id="msg_shared", text="a").status_code == 200
+    resp = _prompt(client, second, id="msg_shared", text="b")
+    assert resp.status_code == 409
+    assert resp.json()["_tag"] == "ConflictError"
+    assert client.get(f"/api/session/{second}/inbox").json()["data"] == []
+
+
+def test_prompt_rejects_attachment_objects_instead_of_storing_them(client: TestClient) -> None:
+    sid = _new(client)
+    attachment = {"data": "AAAA", "mime": "text/plain", "source": {"type": "inline"}}
+    resp = _prompt(client, sid, text="x", files=[attachment])
+    assert resp.status_code == 400
+    assert resp.json()["_tag"] == "InvalidRequestError" and resp.json()["field"] == "files"
+    assert client.get(f"/api/session/{sid}/inbox").json()["data"] == []
+
+
+def test_interrupt_accepts_the_resume_query_parameter(client: TestClient) -> None:
+    sid = _new(client)
+    resp = client.post(f"/api/session/{sid}/interrupt", params={"resume": "true"})
+    assert resp.status_code == 200 and resp.json() == {"interrupted": False}
