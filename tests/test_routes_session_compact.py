@@ -50,6 +50,17 @@ class TestSessionCompactEndpoint:
             assert data["status"] == "ok"
             assert isinstance(data["baseline_seq"], int)
 
+    def test_compact_twice_is_a_noop(self) -> None:
+        """A second compact with nothing new said succeeds instead of erroring."""
+        from cscode.server.app import app
+
+        with TestClient(app) as client:
+            sid = self._create_session(client)
+            assert client.post(f"/api/sessions/{sid}/compact").status_code == 200
+            second = client.post(f"/api/sessions/{sid}/compact")
+            assert second.status_code == 200
+            assert second.json() == {"status": "ok", "baseline_seq": 0}
+
     def test_compact_404_for_nonexistent(self) -> None:
         """Non-existent session returns 404."""
         from cscode.server.app import app

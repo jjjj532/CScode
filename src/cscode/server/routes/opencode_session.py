@@ -19,12 +19,15 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
 
+from cscode.core.compaction import settings_from_config
 from cscode.core.session import SessionLockManager, SessionState, SessionV2
 from cscode.core.session_input import DELIVERY_MODES, STEER, InboxConflictError, InputInbox
 from cscode.schema.ids import SessionID
+from cscode.server.context_usage import TOP_ITEMS_DEFAULT, TOP_ITEMS_MAX, context_usage, tool_texts
 from cscode.server.errors import ApiError
 from cscode.server.session_stats import compute_session_stats
 from cscode.server.state import state
+from cscode.server.system_prompt import build_system_prompt
 
 oc_session_router = APIRouter(prefix="/api", tags=["opencode-session"])
 
@@ -490,6 +493,53 @@ async def interrupt_session(sessionID: str, resume: bool | None = None) -> dict[
     if interrupted:
         await _interrupt_and_wait([sessionID])
     return {"interrupted": interrupted}
+
+
+# ── context usage (experimental) ─────────────────────────────────────────
+
+
+async def _saved_config() -> Any:
+    from cscode.core.config import ConfigStore, load_config
+
+    saved = await ConfigStore(state.db).get() if state.db is not None else None
+    return load_config(db_config=saved)
+
+
+@oc_session_router.get("/experimental/session/{sessionID}/context/usage")
+async def session_context_usage(sessionID: str, request: Request) -> dict[str, Any]:
+    """Token occupancy of the session's active context, as estimates (OpenCode SessionContextUsage.Info)."""
+    session = await _load(sessionID)
+    if state.event_store is None or state.tool_registry is None:
+        raise ApiError(503, "ServiceUnavailableError", "Server not initialized")
+
+    def _flag(name: str) -> bool:
+        raw = request.query_params.get(name)
+        if raw is None or raw.lower() in ("true", "false"):
+            return raw is not None and raw.lower() == "true"
+        raise ApiError(400, "InvalidRequestError", f"{name} must be true or false", field=name)
+
+    raw_top = request.query_params.get("topItems")
+    top_items = TOP_ITEMS_DEFAULT
+    if raw_top is not None:
+        if not raw_top.isdigit() or not 1 <= int(raw_top) <= TOP_ITEMS_MAX:
+            raise ApiError(
+                400,
+                "InvalidRequestError",
+                f"topItems must be an integer from 1 to {TOP_ITEMS_MAX}",
+                field="topItems",
+            )
+        top_items = int(raw_top)
+
+    usage = await context_usage(
+        session,
+        event_store=state.event_store,
+        settings=settings_from_config(await _saved_config()),
+        system_prompt=build_system_prompt().content,
+        tools=tool_texts(state.tool_registry),
+        top_items=top_items,
+        include_text=_flag("includeText"),
+    )
+    return {"data": usage}
 
 
 # ── stats (experimental, aggregates every session) ────────────────────────

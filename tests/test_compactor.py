@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from cscode.core.messages import MessageRole
-from cscode.storage.db import Database
 from cscode.server.compactor import Compactor
 from cscode.server.projector import Projector
+from cscode.storage.db import Database
 from cscode.storage.event_store import EventStore
 
 
@@ -231,3 +231,159 @@ class TestSummarizer:
         epoch = await projector._get_latest_epoch(sid)
         assert epoch is not None
         assert "has been compacted" in epoch["snapshot"]
+
+
+# ── C-5: async summarizer, keep_tokens, abort on failure ──────────────────
+
+
+async def _three_exchanges(store: EventStore, sid: str) -> None:
+    await store.append(sid, [
+        {"type": "prompt.admitted", "data": {"content": "q1", "message_id": "msg_q1"}},
+        {"type": "text.ended", "data": {"content": "a1", "message_id": "msg_a1"}},
+        {"type": "prompt.admitted", "data": {"content": "q2", "message_id": "msg_q2"}},
+        {"type": "text.ended", "data": {"content": "a2", "message_id": "msg_a2"}},
+        {"type": "prompt.admitted", "data": {"content": "Q" * 400, "message_id": "msg_q3"}},
+        {"type": "text.ended", "data": {"content": "A" * 400, "message_id": "msg_a3"}},
+    ])
+
+
+@pytest.mark.asyncio
+async def test_async_summarizer_is_awaited(db):
+    store = EventStore(db)
+
+    async def summarize(text: str) -> str:
+        return "ASYNC SUMMARY"
+
+    compactor = Compactor(db, store, Projector(db), summarizer=summarize)
+    await store.append("s1", [{"type": "prompt.admitted", "data": {"content": "hello"}}])
+    await compactor.compact("s1")
+    compaction = [e for e in await store.read("s1") if e.type == "compaction"]
+    assert compaction[0].data["snapshot"] == "ASYNC SUMMARY"
+
+
+@pytest.mark.asyncio
+async def test_keep_tokens_leaves_the_recent_tail_active(db):
+    store = EventStore(db)
+    compactor = Compactor(db, store, Projector(db), summarizer=lambda text: "SUM")
+    await _three_exchanges(store, "s1")
+
+    # The tail A3 (100 tokens) + Q3 (100 tokens) is the shortest suffix worth >= 120 tokens.
+    baseline = await compactor.compact("s1", keep_tokens=120)
+
+    assert baseline == 4
+    events = await store.read("s1")
+    assert [e.seq for e in events if e.type == "compaction"] == [7]
+    assert [e.data.get("message_id") for e in events if 4 < e.seq < 7] == ["msg_q3", "msg_a3"]
+
+
+@pytest.mark.asyncio
+async def test_summarizer_receives_only_the_compacted_span(db):
+    store = EventStore(db)
+    received: list[str] = []
+
+    def summarize(text: str) -> str:
+        received.append(text)
+        return "SUM"
+
+    compactor = Compactor(db, store, Projector(db), summarizer=summarize)
+    await _three_exchanges(store, "s1")
+    await compactor.compact("s1", keep_tokens=120)
+    assert len(received) == 1
+    assert "q1" in received[0] and "Q" * 400 not in received[0]
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_compacted_when_keep_covers_the_whole_history(db):
+    store = EventStore(db)
+    compactor = Compactor(db, store, Projector(db), summarizer=lambda text: "SUM")
+    await _three_exchanges(store, "s1")
+    assert await compactor.compact("s1", keep_tokens=100_000) == 0
+    assert not [e for e in await store.read("s1") if e.type == "compaction"]
+
+
+@pytest.mark.asyncio
+async def test_abort_on_summarizer_failure_writes_nothing(db):
+    store = EventStore(db)
+
+    def summarize(text: str) -> str:
+        raise RuntimeError("provider down")
+
+    compactor = Compactor(db, store, Projector(db), summarizer=summarize)
+    await _three_exchanges(store, "s1")
+    before = len(await store.read("s1"))
+
+    assert await compactor.compact("s1", on_failure="abort") == 0
+    assert len(await store.read("s1")) == before
+    assert await Projector(db)._get_latest_epoch("s1") is None
+
+
+@pytest.mark.asyncio
+async def test_per_call_summarizer_replaces_the_configured_one(db):
+    store = EventStore(db)
+    compactor = Compactor(db, store, Projector(db), summarizer=lambda text: "DEFAULT")
+    await store.append("s1", [{"type": "prompt.admitted", "data": {"content": "hello"}}])
+    await compactor.compact("s1", summarizer=lambda text: "OVERRIDE")
+    compaction = [e for e in await store.read("s1") if e.type == "compaction"]
+    assert compaction[0].data["snapshot"] == "OVERRIDE"
+
+
+@pytest.mark.asyncio
+async def test_keep_budget_filled_by_the_newest_messages_leaves_nothing_to_compact(db):
+    """A huge latest message must not trigger a summary of an empty span."""
+    store = EventStore(db)
+    calls: list[str] = []
+    compactor = Compactor(db, store, Projector(db), summarizer=lambda text: calls.append(text) or "SUM")
+    await store.append("s1", [
+        {"type": "session.created", "data": {}},
+        {"type": "prompt.admitted", "data": {"content": "Q" * 4000, "message_id": "msg_q"}},
+        {"type": "text.ended", "data": {"content": "ok", "message_id": "msg_a"}},
+    ])
+
+    assert await compactor.compact("s1", keep_tokens=100) == 0
+    assert calls == []
+    assert not [e for e in await store.read("s1") if e.type == "compaction"]
+
+
+@pytest.mark.asyncio
+async def test_compacting_again_with_nothing_new_and_no_keep_budget_is_a_noop(db):
+    """The legacy endpoint's keep_tokens=0 on an already fully folded session."""
+    store = EventStore(db)
+    compactor = Compactor(db, store, Projector(db), summarizer=lambda text: "SUM")
+    await store.append("s1", [{"type": "prompt.admitted", "data": {"content": "hello"}}])
+    assert await compactor.compact("s1") == 1
+    before = len(await store.read("s1"))
+
+    assert await compactor.compact("s1") == 0
+    assert len(await store.read("s1")) == before
+
+
+@pytest.mark.asyncio
+async def test_history_folded_by_an_earlier_compaction_is_never_summarized_again(db):
+    store = EventStore(db)
+    calls: list[str] = []
+    compactor = Compactor(db, store, Projector(db), summarizer=lambda text: calls.append(text) or "SUM")
+
+    await store.append("s1", [
+        {"type": "prompt.admitted", "data": {"content": "first", "message_id": "msg_1"}},
+        {"type": "text.ended", "data": {"content": "reply", "message_id": "msg_2"}},
+        {"type": "prompt.admitted", "data": {"content": "Q" * 4000, "message_id": "msg_3"}},
+        {"type": "text.ended", "data": {"content": "ok", "message_id": "msg_4"}},
+    ])
+    assert await compactor.compact("s1", keep_tokens=100) == 2
+
+    # Nothing new was said: a second compaction has nothing to fold.
+    assert await compactor.compact("s1", keep_tokens=100) == 0
+    assert len(calls) == 1
+    assert "first" in calls[0] and "Q" * 4000 not in calls[0]
+
+    # Once more was said, only the new part is summarized and the old snapshot carries over.
+    await store.append("s1", [
+        {"type": "prompt.admitted", "data": {"content": "later", "message_id": "msg_5"}},
+        {"type": "text.ended", "data": {"content": "sure", "message_id": "msg_6"}},
+    ])
+    assert await compactor.compact("s1", keep_tokens=0) == 7
+    assert len(calls) == 2
+    compactions = [e.data for e in await store.read("s1") if e.type == "compaction"]
+    assert compactions[-1]["snapshot"] == "SUM\n\nSUM"
+    assert compactions[-1]["message_count"] == 4
+

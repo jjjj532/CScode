@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
 from cscode.app.factory import create_agent_v2, create_tool_registry
+from cscode.core.compaction import CompactionSettings, settings_from_config, should_compact
 from cscode.core.compression import ContextCompressor
 from cscode.core.coordinator import SessionCoordinator
 from cscode.core.external_directory import ExternalDirectoryStore
@@ -63,12 +64,14 @@ from cscode.schema.ids import SessionID
 from cscode.schema.messages import (
     Message as NewMessage,
 )
-from cscode.schema.messages import (
-    MessageRole,
-)
 from cscode.server.audit_log import AuditLogStore, ErrorLogStore
 from cscode.server.compactor import Compactor
 from cscode.server.compat import alias_route_kwargs, register_opencode_param_aliases
+from cscode.server.context_usage import (
+    measure_static_context,
+    measure_variable_context,
+    tool_texts,
+)
 from cscode.server.errors import forbidden_body, register_error_handlers
 from cscode.server.integration import IntegrationTokenStore, WebSocketManager
 from cscode.server.projector import Projector
@@ -85,6 +88,7 @@ from cscode.server.routes import (
     tools_router,
 )
 from cscode.server.state import state
+from cscode.server.system_prompt import OUTPUTS_DIR, build_system_prompt
 from cscode.storage.db import Database
 from cscode.storage.event_store import EventStore
 from cscode.tools2.pty import PTYInput, PTYSessionManager
@@ -96,7 +100,6 @@ rate_limiter = RateLimiter(max_requests=60, window_seconds=60)
 
 api_router = APIRouter(prefix="/api")
 
-OUTPUTS_DIR = Path("/tmp/cscode-outputs")
 
 # Top-level /tmp is scanned for artifacts too (extension whitelist below),
 # because the LLM sometimes writes generated files directly to /tmp.
@@ -259,57 +262,85 @@ def _config_for_session(session_v2: SessionV2, base: Any) -> Any:
     )
 
 
-async def _auto_compact(session_id: str, event_store: EventStore) -> None:
-    """Fire-and-forget event compaction via Compactor (runs in background)."""
-    global _compactor
+_compaction_tasks: dict[str, asyncio.Task[None]] = {}
+_STATIC_CONTEXT_TOKENS: list[tuple[int, int]] = []
+
+
+def _static_context_tokens() -> int:
+    """Estimated tokens every request carries: the system prompt and the tool definitions."""
+    if _tool_registry is None:
+        return measure_static_context(build_system_prompt().content, [])
+    key = id(_tool_registry)
+    if not _STATIC_CONTEXT_TOKENS or _STATIC_CONTEXT_TOKENS[0][0] != key:
+        tokens = measure_static_context(build_system_prompt().content, tool_texts(_tool_registry))
+        _STATIC_CONTEXT_TOKENS[:] = [(key, tokens)]
+    return _STATIC_CONTEXT_TOKENS[0][1]
+
+
+def _active_context_tokens(session_v2: SessionV2) -> int:
+    return _static_context_tokens() + measure_variable_context(session_v2.state)
+
+
+def _needs_compaction(session_v2: SessionV2, settings: CompactionSettings) -> bool:
+    return should_compact(_active_context_tokens(session_v2), settings)
+
+
+async def _compact_now(session_id: str, config: Any, settings: CompactionSettings) -> int:
+    """Fold the history into an LLM-written summary; a failed summary leaves the session as it is."""
+    from cscode.app.summarizer import llm_summarizer
+
     if _compactor is None:
+        return 0
+    return await _compactor.compact(
+        session_id, keep_tokens=settings.keep_tokens, on_failure="abort", summarizer=llm_summarizer(config)
+    )
+
+
+async def _compact_inline_if_needed(session_v2: SessionV2, config: Any) -> None:
+    """With background compaction off, compact right before the prompt that would cross the ceiling."""
+    settings = settings_from_config(config)
+    if settings.auto and not settings.background and _needs_compaction(session_v2, settings):
+        # The same per-session model the background path summarizes with.
+        await _compact_now(str(session_v2.session_id), _config_for_session(session_v2, config), settings)
+        await session_v2.refresh()
+
+
+async def _schedule_background_compaction(session_v2: SessionV2, config: Any) -> None:
+    """After a run: compact in the background once the active context reached the ceiling."""
+    settings = settings_from_config(config)
+    if not settings.auto or not settings.background or _compactor is None:
         return
+    await session_v2.refresh()
+    session_id = str(session_v2.session_id)
+    running = _compaction_tasks.get(session_id)
+    if running is not None and not running.done():
+        return
+    if not _needs_compaction(session_v2, settings):
+        return
+    logger.info("Scheduling background compaction: session=%s tokens=%d ceiling=%s", session_id, _active_context_tokens(session_v2), settings.ceiling)
+    _compaction_tasks[session_id] = asyncio.create_task(
+        _run_background_compaction(session_id, _config_for_session(session_v2, config), settings)
+    )
+
+
+async def _run_background_compaction(session_id: str, config: Any, settings: CompactionSettings) -> None:
     try:
-        events = await event_store.read(session_id)
-        if not events:
-            return
-        message_count = sum(
-            1
-            for e in events
-            if e.type in ("prompt.admitted", "text.ended", "tool.success", "tool.failed")
-        )
-        if message_count < 20:
-            logger.debug("_auto_compact: skip session=%s count=%d < 20", session_id, message_count)
-            return
-        await _compactor.compact(session_id)
+        await _compact_now(session_id, config, settings)
     except Exception:
-        logger.exception("auto_compact failed for %s", session_id)
+        # A failed compaction must not take the server down; the history is simply left as it is.
+        logger.exception("Background compaction failed for %s", session_id)
+
+
+def _cancel_background_compactions() -> None:
+    for session_id, task in _compaction_tasks.items():
+        if not task.done():
+            task.cancel()
+            logger.info("Cancelled background compaction on shutdown: session=%s", session_id)
+    _compaction_tasks.clear()
 
 
 def _build_system_prompt(file_context: str = "") -> NewMessage:
-    base = (
-        "You are CScode, an AI-powered coding assistant. You help users write, review, and debug code. "
-        "You have access to tools for reading, writing, and editing files, "
-        "running shell commands, searching codebases, and browsing the web."
-    )
-    if file_context:
-        base += f"\n\n{file_context}"
-    base += "\n\nCRITICAL RULES FOR TESTING — VIOLATION WILL BE DETECTED:\n"
-    base += "1. Every test case MUST be executed through real tool calls (browser, bash, etc.).\n"
-    base += "   Each tool call is recorded and verified. You CANNOT fake execution.\n"
-    base += "2. NEVER infer or guess test results from documentation, code, or prior knowledge.\n"
-    base += "   If you did not call a tool, the result does not exist.\n"
-    base += "3. If a test cannot be executed (no credentials, blocked URL, timeout):\n"
-    base += "   Mark it SKIPPED — do NOT mark it as passed or failed.\n"
-    base += "4. For browser tests, you MUST capture BOTH screenshot AND HTML content.\n"
-    base += "   A test without both is UNVERIFIED and will not count as executed.\n"
-    base += "5. task_id format MUST be: TC-XXX (XXX is 3-digit number, e.g. TC-001, TC-002).\n"
-    base += "6. In your final response, use this format for each test case:\n"
-    base += "   [EXECUTED]   TC-001 — Login success — evidence: screenshot + HTML\n"
-    base += "   [FAILED]     TC-002 — Login failure — error: timeout\n"
-    base += "   [SKIPPED]    TC-003 — Payment test — reason: no test credentials\n"
-    base += "   [UNVERIFIED] TC-004 — Empty page — re-run needed\n"
-    base += "7. The verification report is generated from the database, not from your text.\n"
-    base += "   You cannot convince the system — only real tool calls count.\n"
-    base += "8. When you generate file artifacts (Excel, PDF, CSV, scripts, reports), write them\n"
-    base += f"   to {OUTPUTS_DIR}/ using absolute paths — never bare relative paths. The output\n"
-    base += "   directory is surfaced to the user in the UI, so files written elsewhere may be inaccessible."
-    return NewMessage.system(base)
+    return build_system_prompt(file_context)
 
 
 class _CallableProcessor:
@@ -437,6 +468,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     yield
 
+    _cancel_background_compactions()
     if _ws_manager is not None:
         await _ws_manager.stop_event_bridge()
     if _db is not None:
@@ -646,16 +678,11 @@ async def _build_context_messages(
             as a system message.
     """
     # Get messages from session state (reconstructed from events)
-    messages = list(SessionProjector.build_context(
-        session_v2.state,
-        plugin_context_text=plugin_context_text,
-    ))
+    context = list(SessionProjector.build_context(session_v2.state, plugin_context_text=plugin_context_text))
 
-    if not messages or messages[0].role != MessageRole.SYSTEM:
-        # Merge file_context into system prompt (some providers ignore 2+ system messages)
-        messages.insert(0, _build_system_prompt(file_context))
-    elif file_context:
-        messages.append(NewMessage.system(file_context))
+    # The only system messages in the projected context are the session instruction
+    # and a compaction snapshot, so the agent's own prompt always goes first.
+    messages = [_build_system_prompt(file_context), *context]
 
     # Add user message
     messages.append(NewMessage.user(user_message.strip() if user_message else "请分析附件内容"))
@@ -936,6 +963,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
                         await _plugin_host.render_plugin_context()
                         if _plugin_host is not None else ""
                     )
+                    await _compact_inline_if_needed(session_v2, saved_config)
                     new_messages = await _build_context_messages(
                         session_v2, user_text, file_context,
                         plugin_context_text=plugin_text,
@@ -1084,7 +1112,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
                         detail = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
                         yield _e({"type": "error", "data": {"content": detail}})
 
-                    asyncio.create_task(_auto_compact(str(session_v2.session_id), _event_store))
+                    await _schedule_background_compaction(session_v2, saved_config)
                     break
 
                 try:
@@ -1543,6 +1571,13 @@ async def _handle_chat(
             await _plugin_host.render_plugin_context()
             if _plugin_host is not None else ""
         )
+        from cscode.core.config import ConfigStore, load_config
+
+        if _db is not None:
+            saved_config = load_config(db_config=await ConfigStore(_db).get())
+        else:
+            saved_config = load_config()
+        await _compact_inline_if_needed(session_v2, saved_config)
         messages = await _build_context_messages(
             session_v2, user_text, file_context,
             plugin_context_text=plugin_text,
@@ -1574,18 +1609,7 @@ async def _handle_chat(
             from cscode.app.factory import load_permission_rules
             permission_rulesets = await load_permission_rules(_db)
 
-        # Create agent for this request
-        if _db is not None:
-            from cscode.core.config import ConfigStore, load_config
-
-            store = ConfigStore(_db)
-            saved_config_raw = await store.get()
-            saved_config = load_config(db_config=saved_config_raw)
-        else:
-            from cscode.core.config import load_config
-
-            saved_config = load_config()
-
+        # Create agent for this request (saved_config was loaded before context building)
         agent = create_agent_v2(
             _config_for_session(session_v2, saved_config),
             tool_registry=_tool_registry,
@@ -1642,7 +1666,7 @@ async def _handle_chat(
             await session_v2.update_metadata(title=generated_title)
 
         # Auto-compact if threshold exceeded (fire-and-forget)
-        asyncio.create_task(_auto_compact(str(session_v2.session_id), _event_store))
+        await _schedule_background_compaction(session_v2, saved_config)
 
         logger.debug("_handle_chat completed")
     except HTTPException:

@@ -218,6 +218,54 @@ class ReferenceConfig:
         return ReferenceConfig(**merged)
 
 
+@dataclass
+class CompactionConfig:
+    """Automatic context compaction (OpenCode Config.Compaction)."""
+
+    auto: bool = True
+    background: bool = True
+    keep_tokens: int = 15_000
+    buffer: str | int | None = None
+    context_window: int = 128_000
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CompactionConfig:
+        # Imported here: core.compaction reads this module at import time.
+        from cscode.core.compaction import parse_buffer
+
+        valid = set(cls.__dataclass_fields__)
+        filtered: dict[str, Any] = {}
+        for key, value in data.items():
+            if key not in valid or value is None:
+                # None means unset (a config layer that never set the key).
+                continue
+            if key == "buffer":
+                value = parse_buffer(value)
+            elif key in ("auto", "background"):
+                if not isinstance(value, bool):
+                    msg = f"compaction.{key} must be true or false, got {value!r}"
+                    raise ValueError(msg)
+            elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                msg = f"compaction.{key} must be a non-negative integer, got {value!r}"
+                raise ValueError(msg)
+            filtered[key] = value
+        config = cls(**filtered)
+        object.__setattr__(config, "_explicit_fields", set(filtered))
+        return config
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def merge(self, other: CompactionConfig) -> CompactionConfig:
+        merged = asdict(self)
+        other_explicit: set[str] | None = getattr(other, "_explicit_fields", None)
+        for k, v in asdict(other).items():
+            if other_explicit is not None and k not in other_explicit:
+                continue
+            merged[k] = v
+        return CompactionConfig(**merged)
+
+
 # ---------------------------------------------------------------------------
 # Sub-config dispatch map
 # ---------------------------------------------------------------------------
@@ -228,6 +276,7 @@ _SUB_CONFIG_CLASSES: dict[str, type] = {
     "tool_output": ToolOutputConfig,
     "lsp": LSPConfig,
     "reference": ReferenceConfig,
+    "compaction": CompactionConfig,
 }
 
 # ---------------------------------------------------------------------------
@@ -339,6 +388,7 @@ class Config:
     tool_output: ToolOutputConfig | None = None
     lsp: LSPConfig | None = None
     reference: ReferenceConfig | None = None
+    compaction: CompactionConfig | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.temperature <= 2.0:
