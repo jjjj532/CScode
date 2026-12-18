@@ -65,7 +65,8 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | C-0 | 成功路径下 `text.delta` / `text.ended` / `tool.*` 事件的 `event` 双写 | `stamp()` 映射单测；真实流仅在 403 错误路径上验证了 5 种事件 |
 | C-1 | 会话级 `switchModel` 在真实推理中生效；真实运行下的 `Info.time.busy/idle`、`outcome` | `_config_for_session` 单测；403 路径验证了 `busy/idle` 的投影 |
 | C-2b | steer 在步边界生效；重启后未投递项继续执行 | 未开始 |
-| C-5 | 后台压缩在阈值前生成真实摘要；token 口径 overflow 的触发时机 | 未开始；另依赖 C-16 的模型上下文窗口目录，且服务器 `Compactor` 目前没有摘要器 |
+| C-5a | 真实摘要的质量；摘要成功后下一轮上下文的实际效果 | 触发与调度已用假摘要器验证（30 个测试）；真实服务器在 provider 403 下只走通「摘要失败 → 保留历史」；窗口大小暂用 `compaction.context_window` 配置代替 models.dev（C-16） |
+| C-5b | provider 拒绝（413 / 上下文超限）后的恢复；`prompt.source: "live"`；`context/raw`；`session.context` | 未开始，需真实 provider 才能验证 |
 
 补跑条件：Token Plan 续费或更换可用 provider。补跑时逐项销账并在本表标注日期。
 

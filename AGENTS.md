@@ -328,3 +328,12 @@ CScode 是一个 AI 编程助手，支持 Claude Code、Cursor 等主流 AI 编�
 - `WorktreeManager._parse_line()` 处理非 porcelain 格式，bare repo 无 hash 字段需先判断 `(bare)` 再赋 hash
 - 生产代码优先使用 `--porcelain` 格式（`_parse_output()`），`_parse_line()` 仅为辅助/测试用
 - `WorkspaceStore.list_sessions()` 使用事件溯源方式（scan_events_by_type）而非 SQL 直接查询
+
+## Compaction 系统注意事项（Ratchet Rules）
+- `Compactor.compact` 的 uncompacted candidates **可能为空**（上次压缩后无新事件）：`_baseline_for` 必须先判空返回 0，任何 `events[-1]` 索引前都要守卫（教训：legacy 端点二次 compact 500）
+- 自动压缩走 `on_failure="abort"`（摘要失败保留历史）；legacy 端点 `POST /sessions/{id}/compact` 保持 `"fallback"` 契约不变
+- 新快照叠在旧快照之上：`snapshot = previous_snapshot + "\n\n" + summary`，`previous` 取**最后一条** compaction 事件（其 snapshot 已含全部旧快照，不会重复堆叠）
+- 摘要器输入只含被压缩跨度（`seq ≤ baseline_seq` 的 candidates）；keep 跨越消息计入保留尾（与 OpenCode `oldestToDrop` 一致），尾内含全部消息则不压缩
+- 就地与后台两条压缩路径的摘要器都必须用 `_config_for_session`（会话级模型覆盖）
+- `calculate_ceiling` 百分比取整必须用 `math.floor(x + 0.5)`（等价 Math.round），不能用 Python `round`（银行家舍入）
+

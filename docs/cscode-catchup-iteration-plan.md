@@ -147,7 +147,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **验收**：`sleep 300 && echo done` 在 30s 时转后台并立即返回 job id，120s 后父 session 收到 `done`；`GET /shell/:id/output` 实时可读；关闭重开桌面端后终端 scrollback 仍在。
 - **依赖**：C-3。**复杂度**：L。
 
-#### C-5 上下文韧性 ｜ 用户决定不暂缓（2026-12-17），进行中
+#### C-5 上下文韧性 ｜ C-5a 已实现 2026-12-18（未提交，待评审）；C-5b 需真实 provider
 
 > **核查事实（实现时必须面对）**：① 服务器里的 `Compactor` 没有接入摘要器（`app.py` lifespan 中 `Compactor(_db, _event_store, _projector)` 不传 `summarizer`），当前「压缩」只是用占位文本替换旧上下文；② token 口径的 overflow 需要各模型的上下文窗口大小，而 models.dev 目录属 C-16；③ 开发者曾建议与 C-2b 一并暂缓，**用户决定现在做**：摘要器可注入，测试用假摘要器，真实摘要效果与触发时机登记在 spec §4.3 待续费后补验。
 
