@@ -176,3 +176,30 @@
 | 9 | **[Nit]** 就地压缩的摘要器用原始 config，会话级模型覆盖不生效；后台路径用 `_config_for_session` 两边不一致 | 一行对齐为 `_config_for_session` |
 
 评审补充测试 2 个（`test_compactor.py::test_compacting_again_with_nothing_new_and_no_keep_budget_is_a_noop`、`test_routes_session_compact.py::TestSessionCompactEndpoint::test_compact_twice_is_a_noop`）。
+
+## 7. 后续修复：配置里的非法值不再让请求失败（2026-12-19）
+
+**来源**: C-6a 评审报告 §5 登记的既有项（`openspec/reports/c6a-review-report.md`）。用户于 2026-12-19 选择「先小修再 C-7」。
+
+**问题**: `CompactionConfig.from_dict` 对非法值 `raise ValueError`——`auto` / `background` 不是布尔、`keep_tokens` / `context_window` 不是非负整数、`buffer` 不是合法份额或 token 数。`load_config()` 没有异常处理，而它有 28 处调用（服务端路由、CLI……）：配置文件或数据库里**一个值写错，所有需要配置的请求都 500**。§3.1 当初按「schema 拒绝非法值」实现，没有考虑加载路径上没有人接这个异常。
+
+**决定**: 与 `McpConfig` 同一策略——`from_dict` 不抛异常。
+
+- 非法的键在该层被丢弃：不进 `_explicit_fields`，所以不会用默认值盖掉低层合法的值。
+- 记一条 warning，指明是哪个键、什么值、改用了默认值。
+- `parse_buffer` 本身保持严格（直接调用仍抛 `ValueError`）；只有配置加载路径捕获它。
+- **契约变更**: `Config.from_dict({"compaction": {"buffer": "100%"}})` 从抛异常改为忽略并使用默认值。原先断言抛异常的测试随之改为断言新契约。
+
+**不在本次范围的同类风险**: `Config.__post_init__` 对 `temperature` / `max_tokens` 仍抛 `ConfigError`。它涉及顶层字段的程序化构造语义，另行处理。
+
+**文件**: `src/cscode/core/config.py`（`CompactionConfig.from_dict` 与一个校验辅助函数）；`tests/test_compaction_policy.py`。
+
+**验收**: (1) 非法的 `compaction` 值不抛异常，同一层里的合法值保留；(2) warning 指明键名与值；(3) 高层的非法值不覆盖低层的合法值；(4) 带非法值的配置文件能被 `load_config` 加载；(5) `parse_buffer` 对非法输入仍抛异常；(6) 全量 pytest / mypy / ruff。
+
+**验证记录（2026-12-19）**
+
+- 先改测试确认 RED：`Config.from_dict` 抛 `ValueError: compaction.auto must be true or false, got 'maybe'`，经 `load_config` 读配置文件的那条同样抛——这就是请求 500 的路径。实现后 GREEN。
+- (1)–(5) 由 `tests/test_compaction_policy.py` 的 3 个新测试与改写后的 `parse_buffer` 测试覆盖；压缩 / 配置 / flag / 会话模型覆盖等相关测试 119 个通过。
+- 真实服务进程对照，同一份含 `keep_tokens: -5` 与 `background: nope` 的配置文件：修复前 `GET /api/config` 返回 **500**，修复后返回 **200**，日志里有两条 warning，分别点名这两个键和它们的值。
+- `ruff check src/` 干净；`mypy src/cscode/core/config.py` 无问题。
+- 全量 `pytest tests/`：**3001 passed, 2 failed, 8 skipped**（11 分 47 秒）。2 个失败是 `tests/test_worktree.py` 既有的顺序相关失败，单独运行该文件 18 个全过。

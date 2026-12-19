@@ -336,6 +336,7 @@ CScode 是一个 AI 编程助手，支持 Claude Code、Cursor 等主流 AI 编�
 - 摘要器输入只含被压缩跨度（`seq ≤ baseline_seq` 的 candidates）；keep 跨越消息计入保留尾（与 OpenCode `oldestToDrop` 一致），尾内含全部消息则不压缩
 - 就地与后台两条压缩路径的摘要器都必须用 `_config_for_session`（会话级模型覆盖）
 - `calculate_ceiling` 百分比取整必须用 `math.floor(x + 0.5)`（等价 Math.round），不能用 Python `round`（银行家舍入）
+- `CompactionConfig.from_dict` **不抛异常**：非法的键丢弃并记 warning，且不进 `_explicit_fields`（否则会拿默认值盖掉低层合法的值）；`parse_buffer` 自身保持严格。教训：C-5a 按「schema 拒绝非法值」实现，但 `load_config()` 有 28 处调用且没有异常处理——配置里一个值写错，所有请求 500（C-6a 评审登记，2026-12-19 修复）
 
 ## MCP 系统注意事项（Ratchet Rules）
 - stdio 传输是**按换行分隔的 JSON-RPC**，不是 LSP 的 `Content-Length` 分帧；mock server 必须符合规范，否则测试会把错误的线上格式锁死（旧客户端因此从未连上过真实 server 而测试全绿）

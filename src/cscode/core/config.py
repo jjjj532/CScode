@@ -230,25 +230,23 @@ class CompactionConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CompactionConfig:
-        # Imported here: core.compaction reads this module at import time.
-        from cscode.core.compaction import parse_buffer
+        """Load the section. A value that is not valid is ignored, never an error.
 
+        ``load_config`` runs on every request that needs the configuration, so one
+        bad value here must not fail them all. An ignored key is not marked as set,
+        which leaves a valid value from a lower layer in place.
+        """
         valid = set(cls.__dataclass_fields__)
         filtered: dict[str, Any] = {}
         for key, value in data.items():
             if key not in valid or value is None:
                 # None means unset (a config layer that never set the key).
                 continue
-            if key == "buffer":
-                value = parse_buffer(value)
-            elif key in ("auto", "background"):
-                if not isinstance(value, bool):
-                    msg = f"compaction.{key} must be true or false, got {value!r}"
-                    raise ValueError(msg)
-            elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                msg = f"compaction.{key} must be a non-negative integer, got {value!r}"
-                raise ValueError(msg)
-            filtered[key] = value
+            try:
+                filtered[key] = _checked_compaction_value(key, value)
+            except ValueError as e:
+                # Deliberate, see the docstring: the default is used for this key.
+                logger.warning("Ignoring %s; the default is used instead", e)
         config = cls(**filtered)
         object.__setattr__(config, "_explicit_fields", set(filtered))
         return config
@@ -264,6 +262,23 @@ class CompactionConfig:
                 continue
             merged[k] = v
         return CompactionConfig(**merged)
+
+
+def _checked_compaction_value(key: str, value: Any) -> Any:
+    """One value of the ``compaction`` section, checked. Raises ValueError naming the key and the value."""
+    # Imported here: core.compaction reads this module at import time.
+    from cscode.core.compaction import parse_buffer
+
+    if key == "buffer":
+        return parse_buffer(value)
+    if key in ("auto", "background"):
+        if not isinstance(value, bool):
+            msg = f"compaction.{key} must be true or false, got {value!r}"
+            raise ValueError(msg)
+    elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        msg = f"compaction.{key} must be a non-negative integer, got {value!r}"
+        raise ValueError(msg)
+    return value
 
 
 @dataclass
