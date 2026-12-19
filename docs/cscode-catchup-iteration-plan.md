@@ -82,7 +82,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 
 ### Batch A — 会话核心（P0）
 
-#### C-0 协议兼容层 ｜ ✅ 已完成 2026-12-15（未提交）
+#### C-0 协议兼容层 ｜ ✅ 已完成并推送（5d52e07 + facd0ec）
 
 > 实施记录与验收证据见 `docs/plans/c-0-protocol-compat-design.md` §5。核查修正：`/api/session/*` 单数别名**已存在**（`app.py:2624` `_register_session_aliases`），本迭代只补 OpenCode 参数名（`{sessionID}`）；错误体真实格式是 `{"_tag", "message"}`（Effect HttpApi），不是原计划的 `{error: {code,…}}`；FastAPI 0.138 的 `include_router` 是 live 的，别名须注册到 `api_router`。
 > 顺带发现（归 C-1）：`POST /sessions/{id}/model` 只写元数据，`chat_stream` 不读会话模型——**会话级切换模型对推理不生效**。
@@ -109,7 +109,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **验收**：fork 后子 session 历史与父一致且可独立对话（真实 LLM）；revert commit 后 `GET /inbox` 为空、后续 prompt 不含被回退消息；stats 与 sqlite 直查一致。
 - **依赖**：C-0。**复杂度**：M。
 
-#### C-2 Inbox 与投递语义 ｜ 设计完成 2026-12-16，未实现
+#### C-2 Inbox 与投递语义 ｜ C-2a 已提交并推送（83ec749）；C-2b 需单独 Task Approved 与真实 LLM
 
 > 设计文档：`docs/plans/c-2-inbox-design.md`。核查结论：CScode 的 `InputInbox` 已是事件溯源的持久队列，但**没有任何生产代码消费它**（`dequeue` 仅测试调用）；真正的执行路径 `chat_stream` 从不读 inbox。所以 C-2 的实质是建「准入与执行分离」的投递路径，范围远超 L，**拆为 C-2a**（inbox 模型 + OpenCode 端点 + outcome 修复，不动执行路径）**与 C-2b**（`SessionExecution` drain 循环 + 事件总线 + `/api/event` + claim 恢复）。验收标准见设计文档 §4。
 - **对齐目标**：`session_inbox` 表；`session.inbox.enqueued/delivered/cancelled/delivery.changed` 事件；`inbox.list/cancel/update`；幂等 item ID；steer/queue 优先级规则（`AGENTS.md` Session Core 第 2–5、8 条）。
@@ -165,7 +165,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 
 ### Batch B — 工具生态
 
-#### C-6 MCP 管理端点与断线韧性 ｜ C-6a 已实现 2026-12-18（未提交，待评审）；C-6b 顺延
+#### C-6 MCP 管理端点与断线韧性 ｜ C-6a 已评审通过、提交并推送 2026-12-19（186f659 + d2ed0c5，报告 5a84e46）；C-6b 未获批
 
 > **实施修正（2026-12-18）**：动手前核查发现旧 `MCPClient` 用 LSP 的 `Content-Length` 分帧，**从未连上过任何真实 MCP server**，且 MCP 工具从未注册进 agent 的工具链——这两项是 C-6a 的主体，设计见 `docs/plans/c-6-mcp-design.md`。C-6a 交付：规范传输层（对官方 SDK 构建的 server 实测通过）、`MCPManager`、6 个端点（`mcp.list/add/remove/connect/disconnect/resource.catalog`）、工具列表持久化与懒重连、设置界面保存的 server 生效。顺延到 C-6b：远程 server 与连接池、客户端托管的 MCP、MCP Apps、`mcp-resource` / `mcp-events` 工具、状态事件。
 
@@ -234,7 +234,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 
 ### Batch C — 平台
 
-#### C-11 Feature Flags + Experimental API 规范落地 ｜ 已实现并通过评审 2026-12-17（Approve，待提交）
+#### C-11 Feature Flags + Experimental API 规范落地 ｜ 已评审通过、提交并推送（3715005）
 
 > 设计与实施记录：`docs/plans/c-11-feature-flags-design.md`。环境变量为 `CSCODE_FLAGS`；渠道由 `CSCODE_CHANNEL` 或源码检出判定。
 - **对齐目标**：`packages/schema/src/config/flag.ts`、`Flag.enabled("<key>")`、`OPENCODE_FLAGS=all,-key`、`experimental.<key>: true`；dev 默认开 / release 默认关 / `optInOnly` 需显式开；`GET /experimental/flag`。
