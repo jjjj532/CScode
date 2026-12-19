@@ -67,6 +67,7 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | C-2b | steer 在步边界生效；重启后未投递项继续执行 | 未开始 |
 | C-5a | 真实摘要的质量；摘要成功后下一轮上下文的实际效果 | 触发与调度已用假摘要器验证（30 个测试）；真实服务器在 provider 403 下只走通「摘要失败 → 保留历史」；窗口大小暂用 `compaction.context_window` 配置代替 models.dev（C-16） |
 | C-5b | provider 拒绝（413 / 上下文超限）后的恢复；`prompt.source: "live"`；`context/raw`；`session.context` | 未开始，需真实 provider 才能验证 |
+| C-6 | 模型在真实对话中选择并调用 MCP 工具、看到结果后继续 | 只证明了工具在 agent 实际使用的注册表里、且经注册表调用成功（manager / 端点测试 + 真实服务进程冒烟）；传输层对官方 SDK 构建的 server 实测通过。模型是否会用，未验证 |
 
 补跑条件：Token Plan 续费或更换可用 provider。补跑时逐项销账并在本表标注日期。
 

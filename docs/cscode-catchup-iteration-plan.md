@@ -147,7 +147,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **验收**：`sleep 300 && echo done` 在 30s 时转后台并立即返回 job id，120s 后父 session 收到 `done`；`GET /shell/:id/output` 实时可读；关闭重开桌面端后终端 scrollback 仍在。
 - **依赖**：C-3。**复杂度**：L。
 
-#### C-5 上下文韧性 ｜ C-5a 已实现 2026-12-18（未提交，待评审）；C-5b 需真实 provider
+#### C-5 上下文韧性 ｜ C-5a 已评审通过、提交并推送 2026-12-18（8602b7c + 579c869）；C-5b 需真实 provider
 
 > **核查事实（实现时必须面对）**：① 服务器里的 `Compactor` 没有接入摘要器（`app.py` lifespan 中 `Compactor(_db, _event_store, _projector)` 不传 `summarizer`），当前「压缩」只是用占位文本替换旧上下文；② token 口径的 overflow 需要各模型的上下文窗口大小，而 models.dev 目录属 C-16；③ 开发者曾建议与 C-2b 一并暂缓，**用户决定现在做**：摘要器可注入，测试用假摘要器，真实摘要效果与触发时机登记在 spec §4.3 待续费后补验。
 
@@ -165,7 +165,9 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 
 ### Batch B — 工具生态
 
-#### C-6 MCP 管理端点与断线韧性
+#### C-6 MCP 管理端点与断线韧性 ｜ C-6a 已实现 2026-12-18（未提交，待评审）；C-6b 顺延
+
+> **实施修正（2026-12-18）**：动手前核查发现旧 `MCPClient` 用 LSP 的 `Content-Length` 分帧，**从未连上过任何真实 MCP server**，且 MCP 工具从未注册进 agent 的工具链——这两项是 C-6a 的主体，设计见 `docs/plans/c-6-mcp-design.md`。C-6a 交付：规范传输层（对官方 SDK 构建的 server 实测通过）、`MCPManager`、6 个端点（`mcp.list/add/remove/connect/disconnect/resource.catalog`）、工具列表持久化与懒重连、设置界面保存的 server 生效。顺延到 C-6b：远程 server 与连接池、客户端托管的 MCP、MCP Apps、`mcp-resource` / `mcp-events` 工具、状态事件。
 
 > **评审提醒（C-11）**：MCP Apps 的 experimental 端点受 `mcp_apps` flag 门控且**默认关**（OpenCode：off unless `mcp_apps` is on），上线时默认不可达是预期行为。读取 flag 统一经 `cscode.core.flag.states_for()`，不要直接读环境变量。
 - **对齐目标**：`mcp.list/add/remove/connect/disconnect/resource.catalog/clientToken/client` + experimental `mcp.app.resource/call`（v2.5.0）；断线保留工具、下次调用重连、新 session 用保存的工具列表启动（v2.4.5）；跨目录连接池 `pool: false` 可关（v2.5.0）。
@@ -216,7 +218,7 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **依赖**：C-3、C-6。**复杂度**：M。
 
 #### C-10 工具补齐
-- **对齐目标**：`session-search`、`session-interrupt`、`cross-session`、`file-diff`、`cd`、`env-secret`、`classify`、`mcp-resource`、`mcp-events`（C-6 已含后两者）。
+- **对齐目标**：`session-search`、`session-interrupt`、`cross-session`、`file-diff`、`cd`、`env-secret`、`classify`、`mcp-resource`、`mcp-events`（后两者在 C-6b）。
 - **CScode 起点**：全部缺失。
 - **任务**：
   1. `session-search`：跨 session 全文检索（messages 表 FTS5）。

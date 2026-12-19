@@ -337,3 +337,22 @@ CScode 是一个 AI 编程助手，支持 Claude Code、Cursor 等主流 AI 编�
 - 就地与后台两条压缩路径的摘要器都必须用 `_config_for_session`（会话级模型覆盖）
 - `calculate_ceiling` 百分比取整必须用 `math.floor(x + 0.5)`（等价 Math.round），不能用 Python `round`（银行家舍入）
 
+## MCP 系统注意事项（Ratchet Rules）
+- stdio 传输是**按换行分隔的 JSON-RPC**，不是 LSP 的 `Content-Length` 分帧；mock server 必须符合规范，否则测试会把错误的线上格式锁死（旧客户端因此从未连上过真实 server 而测试全绿）
+- 交叉验证要用**官方 SDK 构建的 server**（`tests/mcp_servers/official_sdk_server.mjs`），不能只对自写的 mock 测
+- 握手必须校验 `InitializeResult`（带字符串 `protocolVersion`）：任何回显 id 的东西都不算握手成功
+- `MCPClient.connect()` 自己清理：握手失败或被取消后不留进程；manager 里 `connected` 状态**最后**才置（此时工具已在注册表里）
+- `mcp/client.py` 的 `clientInfo.version` 必须保持**字面量**：它是「版本号统一」清单的第 3 处，`core/version.py` 静态扫描；换成 `__version__` 会让 3 个 `test_version.py` 用例失败
+- 配置非法的 server 与远程 server 是两回事，各报各的原因（`MCPServerEntry.misconfigured`）；不能只凭 `type == "local"` 判断可否启动
+- 带 `await` 的循环不要直接遍历 `self._entries.values()`，先拷贝快照（并发增删会 `dictionary changed size during iteration`）
+- `McpConfig.from_dict` **不抛异常**：`load_config()` 在每个请求里被调用，抛异常 = 所有请求 500；配置错误通过 `GET /api/mcp` 的 `failed` 状态暴露
+- `mcp` 段不带 `servers` **不算显式清空**；只有在需要折算 `mcp_servers` 时才改写该段
+- `Database.conn` 只在 `init()` 之后存在；aiosqlite 的 `async with conn` 是**关闭**连接而不是提交事务
+- `POST`/`PUT /api/config` 没传 api_key 时会删除钥匙串里的默认 key——测试必须 patch `cscode.core.keychain.KeychainStore`
+- `GET /api/mcp` 的 `status` 是**嵌套 tagged union 对象**（`{"status": {"status": "failed", "error": ...}}`），不是摊平的顶层字符串 + error 兄弟字段——OpenCode 按 schema 解码嵌套形状（教训：实现者凭直觉摊平，评审对照 core/src/mcp/index.ts 才发现）
+- `Config.merge` 走 asdict 的 dict 形态，子配置缺 `merge` 方法不碍事：`Config.__post_init__` 会把 dict 值重新实例化（不要按 CompactionConfig 的模式给每个子配置补 merge）
+
+## 补丁脚本注意事项（Ratchet Rules）
+- `ruff format` 会改写锚点文本：补丁脚本的锚点以**格式化之后**的文件为准；锚点断言必须先于写入（全部通过才写）
+- 同一文件不要并行发两处 edit（后一处会因文件已变而匹配失败）
+- zsh 不对未加引号的变量分词：向 pytest 传文件列表要用数组 `"${FILES[@]}"`
