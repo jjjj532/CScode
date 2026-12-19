@@ -187,3 +187,9 @@
 | 2 | 观察（不修）：server 在 `tools/list` 成功与 `entry.client = client` 之间的极窄窗口内死亡时，状态短暂停在 `pending`（掉线回调因 `entry.client` 尚未赋值而早退，`client.is_connected` 检查不再覆盖）；`retry_at` 已为 0，下一次调用立即重连，自愈 | 记录于本节，不构成缺陷 |
 
 评审验证：MCP 相关 8 文件 130 passed（嵌套形状修复后）；官方 SDK 交叉验证实跑 PASSED；`ruff check src/` 及全部触及文件干净；mypy 触及模块 0 issue。全量套件另跑（排除既有顺序失败的 `tests/test_worktree.py`）。
+
+## 9. 评审后：一个依赖启动速度的测试（2026-12-19）
+
+提交并推送之后的一次全量运行（机器负载高，全程 17 分钟）暴露了 `test_once_the_backoff_is_over_the_next_call_tries_again` 的随机失败：它与另外两个同类测试都在握手窗口（0.3–0.5 秒）内等 server 写出 pid 文件，而负载高时解释器启动更慢——握手先超时，客户端按设计清理了进程，pid 文件于是永远不会出现。**产品行为是对的，是测试的隐含假设不成立。**
+
+处置：先用人为的 1.5 秒启动延迟做确定性复现（RED），再改测试（GREEN），最后去掉延迟。退避类测试不再等待 pid 文件（它们只需要第一次尝试失败）；传输层的「握手超时不留进程」改用显式的慢启动 server，并通过监视 `asyncio.create_subprocess_exec` 取 pid 来验证进程已消失；需要 server 确实起来的两个测试把等待放宽到 20 秒。实现代码没有改动。

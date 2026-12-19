@@ -103,7 +103,8 @@ def _hung_server(pid_file: Path) -> dict[str, object]:
     return {"type": "local", "command": [sys.executable, "-c", script, str(pid_file)]}
 
 
-async def _wait_for_pid(pid_file: Path, timeout: float = 5.0) -> int:
+async def _wait_for_pid(pid_file: Path, timeout: float = 20.0) -> int:
+    """The pid a server wrote to ``pid_file``. Generous: under load an interpreter can be slow to come up."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if pid_file.exists() and pid_file.read_text().strip():
@@ -267,7 +268,10 @@ async def test_a_misconfigured_server_is_reported_failed_instead_of_being_droppe
         servers = {server["name"]: server for server in manager.servers()}
         assert servers["bad"] == {
             "name": "bad",
-            "status": {"status": FAILED, "error": "config.command must be a non-empty list of strings"},
+            "status": {
+                "status": FAILED,
+                "error": "config.command must be a non-empty list of strings",
+            },
         }
         assert servers["worse"]["status"]["status"] == FAILED
         assert "config must be an object" in servers["worse"]["status"]["error"]
@@ -405,7 +409,10 @@ async def test_add_of_a_remote_server_is_listed_as_failed_without_an_attempt(db:
     try:
         await manager.add("cloud", {"type": "remote", "url": "https://example.com/mcp"})
         assert [server for server in manager.servers() if server["name"] == "cloud"] == [
-            {"name": "cloud", "status": {"status": FAILED, "error": "Remote MCP servers are not supported yet"}}
+            {
+                "name": "cloud",
+                "status": {"status": FAILED, "error": "Remote MCP servers are not supported yet"},
+            }
         ]
     finally:
         await manager.shutdown()
@@ -667,7 +674,6 @@ async def test_a_server_that_just_failed_is_not_retried_on_every_call(tmp_path: 
     await manager.load({"hung": _hung_server(pid_file)})
     await manager.start()
     try:
-        await _wait_for_pid(pid_file)
         assert await _wait_status(manager, "hung", FAILED, timeout=10)
 
         # Inside the backoff the call fails at once and says when a retry is due.
@@ -692,7 +698,6 @@ async def test_once_the_backoff_is_over_the_next_call_tries_again(tmp_path: Path
     await manager.load({"hung": _hung_server(pid_file)})
     await manager.start()
     try:
-        await _wait_for_pid(pid_file)
         assert await _wait_status(manager, "hung", FAILED, timeout=10)
         await asyncio.sleep(1.05)
 
@@ -741,9 +746,7 @@ async def test_a_misconfigured_server_keeps_its_reason_when_a_start_is_asked_for
     try:
         reason = "config.command must be a non-empty list of strings"
         await manager.connect("bad")
-        assert manager.servers() == [
-            {"name": "bad", "status": {"status": FAILED, "error": reason}}
-        ]
+        assert manager.servers() == [{"name": "bad", "status": {"status": FAILED, "error": reason}}]
         with pytest.raises(MCPError, match="cannot start: " + reason):
             await manager.call_tool("bad", "echo", {})
     finally:

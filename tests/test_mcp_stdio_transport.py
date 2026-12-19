@@ -54,14 +54,18 @@ def _has_node(node: str) -> bool:
     return shutil.which(node) is not None
 
 
-async def _wait_for_pid(pid_file: Path, timeout: float = 5.0) -> int:
-    """The pid a server wrote to ``pid_file``, once it has started."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if pid_file.exists() and pid_file.read_text().strip():
-            return int(pid_file.read_text())
-        await asyncio.sleep(0.02)
-    raise AssertionError(f"{pid_file} was never written: the server did not start")
+def _spawned_pids(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The pids of the processes asyncio is asked to start, so a test can check one is gone."""
+    spawned: list[int] = []
+    start = asyncio.create_subprocess_exec
+
+    async def recording(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        process = await start(*args, **kwargs)  # type: ignore[arg-type]
+        spawned.append(process.pid)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", recording)
+    return spawned
 
 
 def _alive(pid: int) -> bool:
@@ -190,24 +194,23 @@ async def test_a_server_that_exits_immediately_fails_the_handshake_instead_of_ha
 
 
 async def test_a_server_that_never_answers_times_out_and_is_not_left_running(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pid_file = tmp_path / "hung.pid"
-    script = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(60)"
-    client = MCPClient([sys.executable, "-c", script, str(pid_file)], startup_timeout=0.5)
-    connecting = asyncio.create_task(client.connect())
-    pid = await _wait_for_pid(pid_file)
+    """connect() stops the process it started when the handshake times out.
 
-    with pytest.raises(MCPError, match="timed out"):
-        await asyncio.wait_for(connecting, timeout=10)
+    This server is slow to come up, past the timeout. Under load an interpreter can
+    be, and whether it is up by then must make no difference.
+    """
+    client = MCPClient([sys.executable, "-c", "import time; time.sleep(60)"], startup_timeout=0.5)
+    spawned = _spawned_pids(monkeypatch)
 
-    # connect() started that process, so it stops it when the handshake fails.
+    with pytest.raises(MCPError, match="initialize' timed out after 0.5s"):
+        await asyncio.wait_for(client.connect(), timeout=10)
+
     assert not client.is_connected
-    for _ in range(100):
-        if not _alive(pid):
-            break
-        await asyncio.sleep(0.05)
-    assert not _alive(pid)
+    assert len(spawned) == 1
+    # disconnect() waits for the process to end, so it is gone by the time connect() raises.
+    assert not _alive(spawned[0])
 
 
 async def test_a_server_that_exits_during_the_handshake_is_not_left_waiting() -> None:
