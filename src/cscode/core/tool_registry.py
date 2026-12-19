@@ -80,6 +80,18 @@ class ToolRegistryV2:
 
         logger.debug("ToolRegistryV2.register: tool=%s scope=%s", name, scope)
 
+    def unregister(self, name: str) -> bool:
+        """Remove a tool from whichever scope holds it. Returns False when it was not registered."""
+        if self._location_tools.pop(name, None) is not None or self._application_tools.pop(name, None) is not None:
+            logger.debug("ToolRegistryV2.unregister: tool=%s", name)
+            return True
+        return False
+
+    def get(self, name: str) -> Tool[Any, Any] | None:
+        """The tool registered under ``name`` in either scope, or None."""
+        tool = self._application_tools.get(name)
+        return tool if tool is not None else self._location_tools.get(name)
+
     # ─── Listing ───────────────────────────────────────────────────
 
     def list_tools(self, scope: Scope | None = None) -> list[str]:

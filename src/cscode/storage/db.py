@@ -39,6 +39,7 @@ def _get_migration_registry() -> MigrationRegistry:
         reg.register(Migration(12, "create error_logs table", _migration_012, _noop))
         reg.register(Migration(13, "add baseline column to context_epochs", _migration_013, _noop))
         reg.register(Migration(14, "create inbox_items unique index", _migration_014, _noop))
+        reg.register(Migration(15, "create mcp_tools table", _migration_015, _noop))
         _migration_registry = reg
     return _migration_registry
 
@@ -338,6 +339,20 @@ async def _migration_014(conn: aiosqlite.Connection) -> None:
     """)
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_inbox_items_session ON inbox_items(session_id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_events_type ON events(type)")
+
+
+async def _migration_015(conn: aiosqlite.Connection) -> None:
+    # The last tool list each MCP server reported, so a server that is down still
+    # has its tools listed and a new process does not wait for it to connect.
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS mcp_tools (
+            server          TEXT NOT NULL,
+            name            TEXT NOT NULL,
+            definition_json TEXT NOT NULL,
+            updated_at      REAL NOT NULL,
+            PRIMARY KEY (server, name)
+        )
+    """)
 
 
 async def _migration_008(conn: aiosqlite.Connection) -> None:

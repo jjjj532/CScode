@@ -227,3 +227,47 @@ class TestMaterializeWithPermissions:
         result = await mat.settle("bash", {"command": "ls"})
         assert result.success is False
         assert "not permitted" in (result.error or "").lower()
+
+
+class TestUnregisterAndGet:
+    """C-6: tools that come and go at runtime, as an MCP server's do."""
+
+    def test_get_returns_the_tool_from_either_scope(self) -> None:
+        from cscode.core.tool_registry import Scope, ToolRegistryV2
+        reg = ToolRegistryV2()
+        assert reg.get("read") is None
+        read, bash = _ReadTool(), _BashTool()
+        reg.register("read", read, Scope.APPLICATION)
+        reg.register("bash", bash, Scope.LOCATION)
+        assert reg.get("read") is read
+        assert reg.get("bash") is bash
+
+    @pytest.mark.parametrize("scope", ["application", "location"])
+    def test_unregister_removes_the_tool_and_frees_its_name(self, scope: str) -> None:
+        from cscode.core.tool_registry import Scope, ToolRegistryV2
+
+        reg = ToolRegistryV2()
+        reg.register("read", _ReadTool(), Scope(scope))
+        assert reg.unregister("read") is True
+        assert reg.list_tools() == []
+        assert reg.get("read") is None
+        reg.register("read", _ReadTool(), scope)
+        assert reg.list_tools() == ["read"]
+
+    def test_unregistering_an_unknown_tool_is_false(self) -> None:
+        from cscode.core.tool_registry import ToolRegistryV2
+
+        assert ToolRegistryV2().unregister("ghost") is False
+
+    async def test_an_earlier_materialization_still_runs_a_tool_that_was_taken_out(self) -> None:
+        """An agent keeps the tools it was built with; taking one out must not break that agent."""
+        from cscode.core.tool_registry import Scope, ToolRegistryV2
+
+        reg = ToolRegistryV2()
+        reg.register("read", _ReadTool(), Scope.LOCATION)
+        earlier = reg.materialize()
+        reg.unregister("read")
+
+        assert reg.materialize().definitions == []
+        result = await earlier.settle("read", {"path": "x"})
+        assert result.success

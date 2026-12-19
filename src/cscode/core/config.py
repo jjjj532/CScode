@@ -266,6 +266,69 @@ class CompactionConfig:
         return CompactionConfig(**merged)
 
 
+@dataclass
+class McpConfig:
+    """The ``mcp`` section: servers keyed by name (OpenCode ``mcp.servers``) and ``mcp.timeout``.
+
+    The values of ``servers`` are OpenCode ``Mcp.ServerConfig`` objects and are kept
+    as given. A server that turns out to be misconfigured is reported as ``failed``
+    by ``GET /api/mcp``; a mistake here never makes the configuration unloadable,
+    which would fail every request that reads it.
+    """
+
+    servers: dict[str, Any] = field(default_factory=dict)
+    timeout: dict[str, Any] | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> McpConfig:
+        servers = data.get("servers")
+        if servers is not None and not isinstance(servers, dict):
+            logger.warning("Ignoring mcp.servers: it must be an object keyed by server name")
+            servers = None
+        timeout = data.get("timeout")
+        config_obj = cls(
+            servers=dict(servers) if isinstance(servers, dict) else {},
+            timeout=dict(timeout) if isinstance(timeout, dict) else None,
+        )
+        object.__setattr__(config_obj, "_explicit_fields", {key for key in ("servers", "timeout") if key in data})
+        return config_obj
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _mcp_section(data: dict[str, Any]) -> dict[str, Any] | None:
+    """The ``mcp`` section with the servers of the settings screen folded in, or None.
+
+    The settings screen stores what it manages as ``mcp_servers: [{name, command,
+    args, env, enabled}]``. Each becomes an ``mcp.servers`` entry in OpenCode's
+    shape, under a name an explicit ``mcp.servers`` does not already use. Stored
+    that way they used to be dropped on load, so the servers never ran.
+
+    None when there is nothing to fold in: the section is then used exactly as
+    written, so one without ``servers`` does not count as naming any.
+    """
+    legacy = data.get("mcp_servers")
+    if not isinstance(legacy, list):
+        return None
+    mcp = data.get("mcp")
+    listed = mcp.get("servers") if isinstance(mcp, dict) else None
+    servers: dict[str, Any] = dict(listed) if isinstance(listed, dict) else {}
+    for item in legacy:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        servers.setdefault(
+            str(item["name"]),
+            {
+                "type": "local",
+                "command": [str(item.get("command") or ""), *[str(arg) for arg in item.get("args") or []]],
+                "environment": dict(item.get("env") or {}),
+                "disabled": item.get("enabled") is False,
+            },
+        )
+    return {**(mcp if isinstance(mcp, dict) else {}), "servers": servers}
+
+
 # ---------------------------------------------------------------------------
 # Sub-config dispatch map
 # ---------------------------------------------------------------------------
@@ -277,6 +340,7 @@ _SUB_CONFIG_CLASSES: dict[str, type] = {
     "lsp": LSPConfig,
     "reference": ReferenceConfig,
     "compaction": CompactionConfig,
+    "mcp": McpConfig,
 }
 
 # ---------------------------------------------------------------------------
@@ -389,6 +453,7 @@ class Config:
     lsp: LSPConfig | None = None
     reference: ReferenceConfig | None = None
     compaction: CompactionConfig | None = None
+    mcp: McpConfig | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.temperature <= 2.0:
@@ -404,6 +469,9 @@ class Config:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Config:
         valid_keys = cls.__dataclass_fields__.keys()
+        mcp_section = _mcp_section(data)
+        if mcp_section is not None:
+            data = {**data, "mcp": mcp_section}
         filtered: dict[str, Any] = {}
         for k, v in data.items():
             if k not in valid_keys:

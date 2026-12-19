@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cscode.core.coordinator import SessionCoordinator
 from cscode.core.external_directory import ExternalDirectoryStore
@@ -20,6 +20,9 @@ from cscode.server.question_registry import QuestionRegistry
 from cscode.storage.db import Database
 from cscode.storage.event_store import EventStore
 from cscode.tools2.pty import PTYSessionManager
+
+if TYPE_CHECKING:
+    from cscode.mcp.manager import MCPManager
 
 
 @dataclass
@@ -46,6 +49,7 @@ class AppState:
     permission_store: dict[str, dict[str, object]] = field(default_factory=dict)
     permission_manager: SessionPermission | None = None
     plugin_host: PluginHost | None = None
+    mcp_manager: MCPManager | None = None
 
 
 state = AppState()

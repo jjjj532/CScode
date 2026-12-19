@@ -22,7 +22,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncGenerator, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +31,10 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.datastructures import UploadFile
+
+if TYPE_CHECKING:
+    from cscode.core.config import McpConfig
+    from cscode.mcp.manager import MCPManager
 
 from cscode.app.factory import create_agent_v2, create_tool_registry
 from cscode.core.compaction import CompactionSettings, settings_from_config, should_compact
@@ -82,6 +86,7 @@ from cscode.server.request_site import CROSS_SITE_MESSAGE, allow_origin_regex, r
 from cscode.server.routes import (
     config_router,
     experimental_router,
+    oc_mcp_router,
     oc_session_router,
     permissions_router,
     sessions_router,
@@ -354,6 +359,32 @@ class _CallableProcessor:
         return str(result) if result else ""
 
 
+async def _mcp_config_from_config() -> McpConfig:
+    """The ``mcp`` section of the configuration in effect: the files, then what the settings screen saved."""
+    from cscode.core.config import ConfigStore, McpConfig, load_config
+
+    try:
+        saved = await ConfigStore(_db).get() if _db is not None else None
+        return load_config(db_config=saved).mcp or McpConfig()
+    except Exception:
+        # A configuration that cannot be read must not keep the server from starting;
+        # the requests that need it report the error themselves.
+        logger.exception("Could not read the configuration, so no MCP server was loaded")
+        return McpConfig()
+
+
+async def _apply_mcp_config() -> None:
+    """Bring the MCP servers in line with the configuration that was just saved."""
+    if _mcp_manager is None:
+        return
+    try:
+        await _mcp_manager.reload((await _mcp_config_from_config()).servers)
+    except Exception:
+        # The settings are saved by now. A server that could not be brought in line is
+        # reported by its status in GET /api/mcp; failing the request would not help.
+        logger.exception("Could not apply the saved configuration to the MCP servers")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global \
@@ -371,7 +402,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         _token_store, \
         _pty_manager, \
         _share_store, \
-        _plugin_host
+        _plugin_host, \
+        _mcp_manager
 
     from cscode.server.state import state as app_state
 
@@ -421,6 +453,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _tool_registry = create_tool_registry()
     app_state.tool_registry = _tool_registry
 
+    # MCP servers publish their tools into that registry. They connect in the
+    # background: a slow or broken server must not hold up the start.
+    from cscode.mcp.manager import MCPManager
+    from cscode.mcp.store import McpToolStore
+
+    mcp_config = await _mcp_config_from_config()
+    _mcp_manager = MCPManager(_tool_registry, McpToolStore(_db), timeout=mcp_config.timeout)
+    app_state.mcp_manager = _mcp_manager
+    await _mcp_manager.load(mcp_config.servers)
+    await _mcp_manager.start()
+
     # Workspace store (P2-3)
     _workspace_store = WorkspaceStore(_db) if _db else None
     app_state.workspace_store = _workspace_store
@@ -468,6 +511,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     yield
 
+    if _mcp_manager is not None:
+        await _mcp_manager.shutdown()
     _cancel_background_compactions()
     if _ws_manager is not None:
         await _ws_manager.stop_event_bridge()
@@ -574,6 +619,7 @@ _compactor: Compactor | None = None
 _tracker: TaskTracker | None = None
 _question_registry: QuestionRegistry | None = None
 _tool_registry: Any = None
+_mcp_manager: MCPManager | None = None
 _plugin_host: Any = None
 _workspace_store: WorkspaceStore | None = None
 _share_store: ShareStore | None = None
@@ -1740,6 +1786,8 @@ async def save_config(config: ConfigRequest) -> dict[str, str]:
         logger.debug("DB unavailable for config write")
         raise HTTPException(status_code=503, detail="Database not available")
 
+    await _apply_mcp_config()
+
     if state.audit_log:
         await state.audit_log.record(
             action_type="config.update",
@@ -1780,6 +1828,8 @@ async def update_config(config: ConfigRequest) -> dict[str, str]:
     except Exception:
         logger.debug("DB unavailable for config write")
         raise HTTPException(status_code=503, detail="Database not available")
+
+    await _apply_mcp_config()
 
     if state.audit_log:
         await state.audit_log.record(
@@ -2805,6 +2855,7 @@ register_opencode_param_aliases(api_router, sessions_router, config_router, perm
 app.include_router(api_router)
 app.include_router(experimental_router)
 app.include_router(oc_session_router)
+app.include_router(oc_mcp_router)
 
 # Static files for web UI — support both development and PyInstaller bundle paths
 
