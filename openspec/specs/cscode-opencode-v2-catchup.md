@@ -68,6 +68,7 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | C-5a | 真实摘要的质量；摘要成功后下一轮上下文的实际效果 | 触发与调度已用假摘要器验证（30 个测试）；真实服务器在 provider 403 下只走通「摘要失败 → 保留历史」；窗口大小暂用 `compaction.context_window` 配置代替 models.dev（C-16） |
 | C-5b | provider 拒绝（413 / 上下文超限）后的恢复；`prompt.source: "live"`；`context/raw`；`session.context` | 未开始，需真实 provider 才能验证 |
 | C-6 | 模型在真实对话中选择并调用 MCP 工具、看到结果后继续 | 只证明了工具在 agent 实际使用的注册表里、且经注册表调用成功（manager / 端点测试 + 真实服务进程冒烟）；传输层对官方 SDK 构建的 server 实测通过。模型是否会用，未验证 |
+| C-7a | 默认配置下 prompt「列出 /tmp 并读取第一个文件」只产生 1 次 `execute` 调用；现有工具链的真实回归；模型写出的 Python 是否落在子集内，不在时的诊断是否足以让它改正 | 已用假 LLM 证明：flag 开时模型只看到直出工具与 `execute`，系统提示含说明与目录，flag 关时工具定义与系统提示逐项不变（`test_codemode_wiring.py`）；脚本经 `execute` 走同一个 `settle`，`all_settled` 两次 settle 一次结果，`ToolError` 可捕获（`test_codemode_tools.py`、`test_codemode_execute.py`）。模型会不会写、写得对不对，未验证。另：§4.2 的「沙箱外写入被拒」已被决策 D6 取代（不接子进程沙箱，隔离来自「程序只能调用工具」），对应的可实测项是设计 §4 验收第 5 条（含 `import` / `open` / `eval` / `__class__` / 类 / `with` / `async` 的脚本在运行前被拒绝），已由 `test_codemode_analysis.py` 覆盖；§4.2 那一行尚未改写 |
 
 补跑条件：Token Plan 续费或更换可用 provider。补跑时逐项销账并在本表标注日期。
 

@@ -1,7 +1,7 @@
 # C-7 Code Mode — 设计（Design is Truth）
 
-**迭代**: C-7 · **日期**: 2026-12-19 · **状态**: 决策已定；**C-7a 待 `Task Approved`，之前不编码**
-**门禁**: D1–D6 已由用户于 2026-12-19 确认（见 §1）；C-7a 的任务清单（§6）需 `Task Approved`
+**迭代**: C-7 · **日期**: 2026-12-19 至 20 · **状态**: 决策已定；C-7a 已 `Task Approved`，于 2026-12-19 至 20 实现并**本地提交**（`3eb288c`、`74b7ccc` 及文档提交；未推送，待独立评审），as-built 见 §7
+**门禁**: D1–D6 已由用户于 2026-12-19 确认（见 §1）；C-7a 的任务清单（§6）已于 2026-12-19 获 `Task Approved`。C-7b / C-7c 未获批
 **参照**: `github/opencode-dev-12/packages` — `packages/codemode`（README、`codemode.ts`、`catalog`、`tool-runtime.ts`、`tool-schema.ts`）、`core/src/codemode/*`（`tool.ts`、`catalog.ts`、`instructions.ts`、`repl.ts`、`agents.ts`…）、`core/src/tool/runtime.ts`、`core/src/tool/model-policy.ts`、`core/src/tool/plugin/*`；npm registry（`psychoscript`）；PyPI（`quickjs`）
 
 > 计划文档 `docs/cscode-catchup-iteration-plan.md` 对 C-7 的三条前提经核查不成立或不准确，见 §0 的第 1、3、8 行。
@@ -148,7 +148,7 @@ Code Mode 开启时，给模型的系统提示追加一段说明与目录：
 - 「pinned」工具的选取规则（C-7b）。
 - `Mode.full` 在参考实现里由什么决定。
 
-## 6. C-7a 任务清单（待 `Task Approved`）
+## 6. C-7a 任务清单（已 `Task Approved` 2026-12-19）
 
 每项先写失败测试。
 
@@ -162,3 +162,75 @@ Code Mode 开启时，给模型的系统提示追加一段说明与目录：
 8. `tools2/codemode/execute.py`：`execute` 工具。
 9. `FLAG_REGISTRY` 加 `codemode`；`AgentV2` 接线（§3.7）。
 10. 文档：本文档回写 as-built；spec §4.3 登记；AGENTS.md ratchet。
+
+## 7. As-built（C-7a，2026-12-19 至 20）
+
+**状态**：任务 1–10 完成，已本地提交为 3 个提交（`3eb288c` 解释器与门面、`74b7ccc` 接线与 flag、以及本提交），**未推送**。验证（最终一跑）：codemode 的 10 个测试文件 + `test_flags` / `test_app_agent` / `test_agent_modes` 共 440 通过（Python 3.14.3）、430 通过（3.11.15，`uv run --isolated --python 3.11`）；全量 `pytest tests/` **3394 通过、2 失败、8 跳过**（12 分 17 秒，无并行命令），2 个失败是 `test_worktree.py` 原有的顺序相关失败，单独跑通过；`ruff check src/` 通过；mypy 在触及的 18 个模块无错误。全量 `mypy src/` 另有 27 个错误，分布在 9 个未触及的文件（`fs_watcher`、`provider_tools`、`copilot` 等）——已在基线提交 `b9d521a` 上用临时 worktree 复现，是既有问题，未处理；`tests/test_app_agent.py` 的 2 个 ruff 错误同理。**待独立评审**（本轮只有作者自审，见 7.5）。
+
+### 7.1 模块
+
+| 文件 | 内容 |
+|---|---|
+| `core/codemode/analysis.py` | AST 白名单、静态检查、`UnsupportedSyntax` |
+| `core/codemode/diagnostic.py` | `DiagnosticKind`、`Location`、`Diagnostic`、`DiagnosticError` |
+| `core/codemode/values.py` | 纯数据规则 `to_plain` / `format_json`、`Facade` |
+| `core/codemode/builtins.py` | 内建函数表、方法白名单表、`EXCEPTIONS` |
+| `core/codemode/limits.py` | `Limits`、`Budget`、`BudgetExceeded`、`fit_output` |
+| `core/codemode/runtime.py` · `evaluate.py` · `interpreter.py` | 解释器（§3.1 写的是一个模块，见 7.2 #2） |
+| `core/codemode/tools.py` | `tools` 门面、`ToolError`、`all_settled`、`bindings` |
+| `core/codemode/catalog.py` | 签名、目录行、说明文本 |
+| `core/codemode/policy.py` | `HIDDEN` / `DIRECT` / `partition` |
+| `core/codemode/wiring.py` | `CodeMode`：一次 materialize 在策略下的结果 |
+| `tools2/codemode/execute.py` | `execute` 工具 |
+
+### 7.2 与 §3 的差异（实现时裁定）
+
+| # | 设计写的 | 实际做的 | 代价（若错） |
+|---|---|---|---|
+| 1 | §3.4：调用次数与输出字节数的默认值「对照 `execution.ts` 确定」 | 参考库对三项限额**都没有默认值**（`codemode.ts` 注释 "No default"；`execution.ts` 未设；唯一的宿主 `automation/code.ts` 用 32 KiB）。CScode 默认：超时 120 秒、工具调用 100 次、步数 100 万、输出 32 KiB | 太低 → 合法脚本提前停止并得到清楚的诊断；太高 → 失控循环在超时前多跑一会 |
+| 2 | §3.1：解释器是一个 `interpreter.py` | 拆成 `runtime.py`（作用域、信号、脚本函数、结果）、`evaluate.py`（每个允许的节点一个函数）、`interpreter.py`（运行循环）。单文件 1031 行，超过项目 800 行上限 | 开三个文件而不是一个 |
+| 3 | §3.2：「名字以 `_` 开头的一律拒绝」 | 静态拒绝的是**属性名**；脚本自己的局部变量可以 `_` 开头（提供的全局、内建、方法里没有这种名字） | `for _ in range(3)` 可用而不是被拒；没有任何东西因此可达 |
+| 4 | §3.2：不允许 `import` 等 | `open` / `eval` / … 在**以裸名字被调用**处拒绝；同名的关键字参数或局部变量是脚本自己的标识符 | 自己定义 `open` 再调用的脚本被拒 |
+| 5 | §3.2：方法白名单「常用方法」 | 不含 `str.format` / `format_map` / `maketrans` / `encode` 和不限宽度的 `zfill` / `ljust` / `rjust` / `center` / `expandtabs`；`range` 是 Python 的 range，上限 1000 万项 | 格式串会在 CPython 内部走属性（`"{0.__class__}"`），AST 检查看不到；填充方法一步可建任意大的字符串；长 range 让一个 C 级消费者长时间占住事件循环 |
+| 6 | §3.2：内建函数清单 | 另有 `Exception` 与常见内建异常类可用于 `raise` / `except`（设计只提 `ToolError`） | 词汇略宽，无害 |
+| 7 | §3.4：四项限额 | **内建批量产生的数据计入步数**（N 项 = N 步），代替第五项「内存」限额；`**`、`<<`、序列重复、格式串里的数字超限抛可捕获的 `ValueError` | `list(range(1 000 000))` 报步数超限；可调高 `max_steps` |
+| 8 | §3.2：三种推导式 | 生成器表达式**立即求值、只能消费一次**（元素可能调工具，Python 生成器不能 await） | `sum(i*i for i in range(10**7))` 在步数上限处停止 |
+| 9 | §3.2：标注赋值 | 标注只检查不求值 | `x: Undefined = 1` 能跑 |
+| 10 | §3.2：「最后一条顶层表达式语句」 | 模块作用域的任何表达式语句都算，包括 `if` / `for` / `try` 块里的；函数里的不算（与参考实现的 completion value 一致） | 模型期望有值的地方得到 `None` |
+| 11 | §3.4：超时 | 墙钟：`asyncio.timeout` 管住正在等待工具的脚本，每 1024 步读一次时钟管住从不 await 的循环；嵌套调用上限 50（`CallDepthExceeded`，不可捕获） | 合理的深层递归被拒 |
+| 12 | §3.3：成功时返回纯数据 | 顺序：`ToolResultValue`（json / text）→ 输出模型转 dict，但**覆盖了 pydantic `__str__` 的模型**（MCP 输出）给文本 → `data` 原样；全部须为纯数据（`InvalidToolOutput`） | MCP 结果是 `{"text": …}` 而不是文本 |
+| 13 | §3.3：`tools.<name>(path=..., ...)` | 只接受关键字参数；门面认识**所有已注册**的工具名（含被权限拒绝的），拒绝的交给 `settle` 给它自己的答复；未注册的名字才是 `UnknownTool` | 脚本可以探到一个被拒工具的存在 |
+| 14 | §3.5：签名 `- tools.read(path: string, offset?: integer)` | Python 写法：必填在前，`name: type = default`（超过 30 字符的默认值写成 `...`），枚举 `Literal[...]`，`$ref` 就地解析；不是标识符的名字（MCP 保留连字符）列为 `tools["server_tool-name"]`；说明里另列内建和异常名 | 只是给模型看的文字 |
+| 15 | §3.7：`AgentV2` 在 materialize 之后加一步 | flag 只在 `create_agent_v2`（唯一有 Config 的构造处）经 `states_for(config)` 读一次，传给 `AgentV2(codemode=...)`，默认关。`core/agent/` 下三个没有 Config 的旧包装器拿不到 Code Mode | 直接构造 `AgentV2` 的调用方在 dev 构建下也没有 Code Mode |
+| 16 | §3.7 / §3.8：工具调用受权限规则约束 | `execute` 自身也服从权限规则：有规则且不允许 `execute`，或没有任何工具可经 `tools` 调用时，Code Mode 不生效（与 flag 关时逐项一致） | 严格的规则集会静默保持原生调用 |
+| 17 | §3.2：全局对象 `session_id` | 每次运行绑定（`CodeMode.settle_for(session_id)`），因为 agent 在知道会话之前就建好了 | 无 |
+| 18 | §3.4：失败 `{ok: false, error, diagnostics}` | 模型读到的文本：`line N: ` + 错误 + 建议 + 「已运行的工具」+ 到目前为止的日志；`execute` 不注册进进程级注册表，由 wiring 按请求构造 | `execute` 不出现在工具列表类接口里 |
+| 19 | §3.6：隐藏「既不原生提供、也不能经 `tools` 调用」；直出工具「仍是原生工具调用」 | 门面显式拒绝这两类名字（`UnknownTool`，各带一句提示），与权限规则无关；只有被权限拒绝的工具才交给 `settle` 给它自己的答复。（自审发现：最初门面接受所有已注册的名字，`glob` / `question` 都能从脚本里调到） | 脚本不能在 `execute` 里调 `question`，即使那样做无害 |
+| 20 | §3.4：四项限额 | 切片、解包、`*args` / `**kwargs`、f-string 与 `repr` 的结果也计步；`sum` 拒绝序列起点（`sum(列表的列表, [])` 在 CPython 内是二次方的，一步内无法中断）。（自审发现） | 需要拼接序列的脚本要改写成循环 |
+| 21 | §3.7 | flag 开但 Code Mode 不生效时（没有工具可经 `tools` 调用，或规则不允许 `execute`）记一行 `logger.info` | 无 |
+| 22 | §3.2：「海象赋值以外的一切新语法」不允许 | 海象运算符**允许**（设计把它列在禁令之外） | 一行可删，无害 |
+| 23 | §3.2：不允许 `import` 等 | 装饰器、仅位置参数、类型参数、`except*`、`@`、`match`、`del`、`assert` 也算语言之外，运行前拒绝 | 一个合法构造得到清楚的诊断而不是运行 |
+| 24 | §6 任务顺序 | `diagnostic.py` 随任务 1 写，`limits.py` 先于任务 3（解释器）写：两者都被后面的模块依赖 | 一个数据类算在「错的」任务里 |
+| 25 | §3.4：限额 | 预算错误报告它耗尽的那一行（`line N: …`） | 无 |
+
+### 7.3 实测纠正的假设（都曾写进代码或测试）
+
+- `asyncio.gather(..., return_exceptions=True)` **会把 `BaseException` 当结果返回**（3.11.15 与 3.14.3 实测）。最初的 `all_settled` 因此把预算错误变成一条 rejected 结果、兄弟任务继续跑；现改用 `asyncio.wait(FIRST_EXCEPTION)` 循环。
+- pydantic 的 `BaseModel` **自带 `__str__`**（即 repr）。最初按「模型定义了 `__str__` 就取文本」取值，会让所有结构化输出变成字符串；现与 `BaseModel.__str__` 比较。
+- `typing.cast("X", v)` 的字符串在 3.11 和 3.14 **都不**求值（曾以为 3.11 会求值）；未定义的名字只是 lint 错误。
+
+### 7.4 既有代码与既有测试的改动
+
+- `app/agent.py`（+31/−1）：`codemode=` 参数、`code_mode` 属性、`_bind_session`；`app/factory.py`（+3）：读 flag；`schema/flags.py`（+4）：`codemode`。
+- `tests/test_flags.py`：注册表清单加 `codemode`。`tests/test_app_agent.py`：两个工厂测试固定 `CSCODE_FLAGS=-codemode`——它们断言系统提示原样透传，而 dev 构建下该 flag 默认开。
+- 新增测试：`tests/test_codemode_{analysis,values,builtins,limits,interpreter,tools,catalog,policy,execute,wiring}.py`，共 393 个。
+
+### 7.5 自审（2026-12-20，作者本人；未做独立评审）
+
+| 级别 | 发现 | 处理 |
+|---|---|---|
+| 重要 | 策略隐藏的 `glob` / `grep` 和保持原生调用的 `question` 等工具能从脚本里调到（门面接受所有已注册的名字） | 先写 3 个失败测试，再让门面拒绝这两类名字（7.2 #19） |
+| 重要 | 切片、解包、`*args` / `**kwargs`、f-string / `repr` 结果这些 O(N) 复制不计步；`sum(列表的列表, [])` 一步内二次方 | 先写 7 个失败测试，再逐处计步、给 `sum` 加拒绝（7.2 #20） |
+| 次要 | 规则让 Code Mode 不生效时没有日志 | 加一行 `logger.info`（无测试） |
+
+逐项演练过但**没有**发现问题的面：属性访问只经白名单表（类对象、partial、脚本函数、异常实例上的属性都取不到）；下标只作用于纯数据与门面；运算符只作用于纯数据；`except` 子句与 `raise` 只能取到提供的异常类；预算错误与控制流信号是 `BaseException`，脚本吞不掉；f-string 的格式说明不是模板，不走属性。

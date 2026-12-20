@@ -357,7 +357,21 @@ CScode 是一个 AI 编程助手，支持 Claude Code、Cursor 等主流 AI 编�
 - `ruff format` 会改写锚点文本：补丁脚本的锚点以**格式化之后**的文件为准；锚点断言必须先于写入（全部通过才写）
 - 同一文件不要并行发两处 edit（后一处会因文件已变而匹配失败）
 - zsh 不对未加引号的变量分词：向 pytest 传文件列表要用数组 `"${FILES[@]}"`
+- `ruff format` 只对**新建**文件跑；改既有文件只用 `edit`，之后只跑 `ruff check`。对既有文件跑 format 会重排无关行（教训：一次 format 改了 5 个文件里几十行无关代码，`git checkout` 恢复后手工重做）
 
 ## 测试时序注意事项（Ratchet Rules）
 - 涉及子进程的测试**不要假设解释器的启动速度**：握手 / 启动超时短于 Python 启动时间时（负载高时会这样），server 还没写出 pid 文件就已被清理，测试会随机失败。要验证「进程没被留下」，监视 `asyncio.create_subprocess_exec` 取 pid；要让 server 确实起来，用足够长的启动超时再等 pid 文件
 - **全量 pytest 运行期间不要并行执行其它命令**（包括 codegraph / grep）：实测并行做核查时全量从 8.5 分钟拖到 17 分钟，并触发了一个对时序敏感的测试。把核查、文档写到运行前后去做
+- 测试里的 `asyncio.Event` 不要放模块级：它绑定到第一个等待它的事件循环，而 pytest-asyncio 每个测试一个 loop（报 "bound to a different event loop"）；每个测试自己建
+- 测试环境是 Python 3.14，mypy / ruff 的目标是 3.11：新包提交前用 `uv run --isolated --python 3.11 --with pytest --with pytest-asyncio --with-editable . pytest <文件>` 验一次（`--isolated` 不动项目的 `.venv`）
+
+## Code Mode 系统注意事项（Ratchet Rules）
+- `asyncio.gather(..., return_exceptions=True)` 会把 `BaseException` **当结果返回**（3.11 / 3.14 实测），别指望它传播 `BudgetExceeded`。`all_settled` 用 `asyncio.wait(FIRST_EXCEPTION)` 循环：发现非 `Exception` 的失败，先取消兄弟任务、等它们收尾，再重抛（教训：最初的写法把预算错误变成一条 rejected 结果，兄弟任务继续跑）
+- pydantic 的 `BaseModel` 自带 `__str__`（= repr）：判断工具输出模型是否自定义了 `__str__`（MCP 输出这样）要和 `BaseModel.__str__` 比，不是 `object.__str__`（教训：按后者写，所有结构化输出都变成了 repr 字符串）
+- `typing.cast("X", v)` 的字符串在 3.11 和 3.14 都**不**求值；未定义的名字只是 lint 错误（F821），照样要导入
+- `evaluate.STATEMENTS` / `EXPRESSIONS` 的键必须**等于** `analysis.ALLOWED_STATEMENTS` / `ALLOWED_EXPRESSIONS`（有测试守着）。新增允许的节点 = 先加白名单和符合性语料，再加 `evaluate` 的处理函数
+- 内建批量产生的数据计入步数（`Interpreter.chargeable` 按 `function_table` / `method_table` 里的身份识别）。会构建数据的新内建 / 方法必须经这两张表，否则一步就能建出任意大的值；能一步构建大值的字符串方法（`ljust` 等）、不限长的 `range` 不要加回白名单
+- `str.format` / `format_map` 永远不进方法白名单：格式串在 CPython 内部走属性，AST 检查看不到
+- `codemode` flag 只在 `create_agent_v2` 经 `states_for(config)` 读一次，`AgentV2(codemode=)` 默认关。dev 构建下这个 flag 默认开——断言「系统提示 / 工具定义原样」的测试要固定 `CSCODE_FLAGS=-codemode`
+- `execute` 的 `Budget` 在每次 `execute()` 里新建，不挂在工具上：一次调用就是一个新程序、一份新预算
+- 预算错误是 `BaseException`，脚本和宿主的 `except Exception` 都不能吞掉它；别把它改成 `Exception` 的子类
