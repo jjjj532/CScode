@@ -19,6 +19,7 @@ import inspect
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+from cscode.core.codemode.wiring import CodeMode
 from cscode.core.permission_v2 import Ruleset
 from cscode.core.session import SessionV2
 from cscode.core.sub_agent import SubAgentOrchestrator
@@ -67,7 +68,10 @@ class AgentV2:
         max_tool_rounds: int = 20,
         system_prompt: str | None = None,
         permissions: list[Ruleset] | None = None,
+        codemode: bool = False,
     ) -> None:
+        """``codemode`` is the resolved ``codemode`` flag: whoever holds the Config reads it
+        with ``cscode.core.flag.states_for``. Off, nothing here changes."""
         self._llm_client = llm_client
         self._tool_registry = tool_registry
         self._max_tool_rounds = max_tool_rounds
@@ -79,16 +83,37 @@ class AgentV2:
         self._tool_definitions = mat.definitions
         self._settle = mat.settle
 
+        # Code Mode: the native calls plus `execute`, and the instructions that go with them
+        self._code_mode = (
+            CodeMode(mat, known=tool_registry.list_tools(), permissions=permissions)
+            if codemode
+            else None
+        )
+        if self._code_mode is not None and self._code_mode.applied:
+            self._tool_definitions, self._settle = self._code_mode.settle_for()
+            self._system_prompt = "\n\n".join(
+                part for part in (system_prompt, self._code_mode.instructions) if part
+            )
+        elif codemode:
+            # Worth a line: a user whose rules allow only named tools loses `execute` silently.
+            logger.info("AgentV2: Code Mode is on but does not apply: no tool is callable through `tools`, or the rules do not allow `execute`")
+
         # SubAgentOrchestrator for @tool mention processing
         self._sub_agent = SubAgentOrchestrator(tool_registry)
 
         logger.info(
-            "AgentV2 initialized: model=%s tools=%d max_rounds=%d permissions=%s",
+            "AgentV2 initialized: model=%s tools=%d max_rounds=%d permissions=%s codemode=%s",
             llm_client.route.model,
             len(self._tool_definitions),
             max_tool_rounds,
             len(permissions) if permissions else None,
+            self.code_mode,
         )
+
+    @property
+    def code_mode(self) -> bool:
+        """Whether this agent offers `execute`: the flag is on and Code Mode applies."""
+        return self._code_mode is not None and self._code_mode.applied
 
     @property
     def llm_client(self) -> LLMClient:
@@ -120,6 +145,7 @@ class AgentV2:
             "AgentV2.run: user_input_len=%d has_session=%s", len(user_input), session is not None
         )
         messages = self._build_messages(user_input, session)
+        self._bind_session(session)
         return await self._run_loop(messages, on_event, generation_options, session)
 
     async def run_with_messages(
@@ -345,6 +371,7 @@ class AgentV2:
             session is not None,
         )
         messages = self._build_messages(user_input, session)
+        self._bind_session(session)
         model = ModelID(self._llm_client.route.model)
         options = generation_options or GenerationOptions()
         tool_round = 0
@@ -441,6 +468,11 @@ class AgentV2:
                     await session.add_tool_call(tc.name, dict(tc.args))
 
             tool_round += 1
+
+    def _bind_session(self, session: SessionV2 | None) -> None:
+        """Give `execute` the session this run belongs to: `session_id` is a script global."""
+        if self._code_mode is not None and self._code_mode.applied and session is not None:
+            _, self._settle = self._code_mode.settle_for(str(session.session_id))
 
     def _build_messages(
         self,

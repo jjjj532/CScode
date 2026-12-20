@@ -368,8 +368,11 @@ def test_create_tool_registry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_agent_v2() -> None:
+async def test_create_agent_v2(monkeypatch: pytest.MonkeyPatch) -> None:
     """create_agent_v2() should build a configured AgentV2."""
+    # Code Mode is on by default on a dev build and appends to the system prompt; this
+    # test is about the prompt passing through untouched.
+    monkeypatch.setenv("CSCODE_FLAGS", "-codemode")
     config = Config(
         provider="openai",
         model="gpt-4o",
@@ -384,8 +387,9 @@ async def test_create_agent_v2() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_agent_v2_with_system_prompt() -> None:
+async def test_create_agent_v2_with_system_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     """create_agent_v2() should pass system_prompt from config."""
+    monkeypatch.setenv("CSCODE_FLAGS", "-codemode")
     config = Config(
         provider="openai",
         model="gpt-4o",

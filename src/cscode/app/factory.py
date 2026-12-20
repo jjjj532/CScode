@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from cscode.app.agent import AgentV2
     from cscode.core.config import Config
 
+from cscode.core.flag import states_for
 from cscode.core.permission_v2 import Ruleset, SavedRules
 from cscode.core.tool_registry import ToolRegistryV2
 from cscode.llm.client import LLMClient
@@ -265,4 +266,6 @@ def create_agent_v2(
         tool_registry=tool_registry,
         system_prompt=config.system_prompt,
         permissions=permissions,
+        # The one place that has the Config reads the flag; AgentV2 takes the answer.
+        codemode=states_for(config)["codemode"].enabled,
     )

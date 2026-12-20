@@ -19,7 +19,7 @@ ON, OFF = FlagState(True, "default"), FlagState(False, "default")
 
 
 def test_registry_only_lists_flags_with_a_planned_reader() -> None:
-    assert list(FLAG_REGISTRY) == ["artifacts", "mcp_apps"]
+    assert list(FLAG_REGISTRY) == ["artifacts", "codemode", "mcp_apps"]
     assert UI_FLAGS == ("mcp_apps",)
 
 

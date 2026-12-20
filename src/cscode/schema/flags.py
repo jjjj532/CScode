@@ -30,6 +30,10 @@ class FlagSpec:
 
 FLAG_REGISTRY: Final[dict[str, FlagSpec]] = {
     "artifacts": FlagSpec("artifacts", "Enable experimental artifacts backed by pluggable providers."),
+    "codemode": FlagSpec(
+        "codemode",
+        "Offer tool calls from Python scripts through the `execute` tool (Code Mode).",
+    ),
     "mcp_apps": FlagSpec(
         "mcp_apps",
         "Expose MCP Apps (the io.modelcontextprotocol/ui extension): their resources and calls.",
