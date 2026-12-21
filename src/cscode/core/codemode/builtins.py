@@ -28,6 +28,10 @@ class Host(Protocol):
 
     def log(self, text: str) -> None: ...
 
+    def charge(self, count: int) -> None:
+        """Steps for data a builtin built in place: what a mutator added to its receiver."""
+        ...
+
     def call(self, function: object, /, *args: object, **kwargs: object) -> Awaitable[object]: ...
 
 
@@ -186,9 +190,24 @@ def function_table(host: Host) -> dict[str, Builtin]:
 
 
 def method_table(host: Host) -> dict[type, dict[str, Callable[..., object]]]:
-    """The method whitelist for one run: :data:`METHODS` plus ``list.sort``, which calls
-    script functions through ``host``."""
-    return {**METHODS, list: {**METHODS[list], "sort": partial(_list_sort, host)}}
+    """The method whitelist for one run: :data:`METHODS` plus the host-bound ones.
+
+    ``list.sort`` calls script functions and ``list.extend``, ``dict.update`` and
+    set's four ``*_update`` methods charge what they build: they return ``None``,
+    so the growth of their receiver is the only place their cost can be seen.
+    """
+    return {
+        **METHODS,
+        list: {**METHODS[list], "sort": partial(_list_sort, host), "extend": partial(_extend, host)},
+        dict: {**METHODS[dict], "update": partial(_dict_update, host)},
+        set: {
+            **METHODS[set],
+            "update": partial(_update, host),
+            "intersection_update": partial(_shrink, host, set.intersection_update),
+            "difference_update": partial(_shrink, host, set.difference_update),
+            "symmetric_difference_update": partial(_symmetric_update, host),
+        },
+    }
 
 
 def bind_method(value: object, name: str, methods: MethodTable = METHODS) -> Callable[..., object]:
@@ -226,6 +245,48 @@ async def _list_sort(
     host: Host, items: list[object], *, key: object = None, reverse: bool = False
 ) -> None:
     items[:] = await _sorted(host, items, key=key, reverse=reverse)
+
+
+# The in-place bulk methods return None, so the growth of their receiver is the
+# only measure of what they built; it is charged like any bulk result would be.
+async def _extend(host: Host, items: list[object], iterable: Iterable[object]) -> None:
+    before = len(items)
+    items.extend(iterable)
+    host.charge(len(items) - before)
+
+
+async def _dict_update(
+    host: Host, target: dict[object, object], other: object = (), **kwargs: object
+) -> None:
+    before = len(target)
+    # `other` is whatever dict.update accepts: a mapping, pairs, or nothing.
+    target.update(cast("Any", other), **kwargs)
+    host.charge(len(target) - before)
+
+
+async def _update(host: Host, target: set[object], *others: Iterable[object]) -> None:
+    before = len(target)
+    target.update(*others)
+    host.charge(len(target) - before)
+
+
+async def _shrink(
+    host: Host,
+    update: Callable[..., None],
+    target: set[object],
+    *others: Iterable[object]
+) -> None:
+    # intersection_update and difference_update only remove members; what they
+    # walk was charged where it was built, and the clock stops a long walk.
+    before = len(target)
+    update(target, *others)
+    host.charge(len(target) - before)
+
+
+async def _symmetric_update(host: Host, target: set[object], other: Iterable[object]) -> None:
+    before = len(target)
+    target.symmetric_difference_update(other)
+    host.charge(len(target) - before)
 
 
 async def _extreme(

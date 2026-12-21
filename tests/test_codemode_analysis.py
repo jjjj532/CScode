@@ -111,6 +111,7 @@ FORBIDDEN_CASES = [
     ("match x:\n    case 1:\n        pass", 1, "match statement"),
     ("@dec\ndef f():\n    pass", 1, "decorator"),
     ("def f(a, /, b):\n    return a", 1, "positional-only"),
+    ("f = lambda a, /: a", 1, "positional-only"),
     ("x = a @ b", 1, "@ operator"),
     ("x = [i async for i in y]", 1, "async"),
 ]

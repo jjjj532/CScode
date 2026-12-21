@@ -518,6 +518,50 @@ async def test_copying_large_data_is_charged_to_the_step_budget(
     assert result.error.kind == Kind.STEP_LIMIT_EXCEEDED, source
 
 
+# In-place bulk methods return None, so nothing about the call itself is O(1):
+# what they build is charged by how much the receiver grew. Without this a script
+# doubles a list for free, once per statement, faster than any budget can notice.
+SET = set(range(5000))
+HALF = list(range(2500))
+NEW = [str(index) for index in range(2500)]
+"""Disjoint from ``SET``: symmetric_difference_update with it grows the set."""
+
+GROWTH_CASES = [
+    ("list.extend of a big list", "a = []\na.extend(big)\nlen(a)", {"big": BIG}),
+    ("list.extend doubling", "a = []\na.extend(big)\na.extend(a)\nlen(a)", {"big": BIG}),
+    ("dict.update of a big dict", "d = {}\nd.update(wide)\nlen(d)", {"wide": WIDE}),
+    ("set.update of a big list", "s = set()\ns.update(big)\nlen(s)", {"big": BIG}),
+    (
+        "set.symmetric_difference_update",
+        "s.symmetric_difference_update(new)\nlen(s)",
+        {"s": SET, "new": NEW},
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "source", "data"),
+    GROWTH_CASES,
+    ids=[case for case, _, _ in GROWTH_CASES],
+)
+async def test_in_place_bulk_methods_charge_their_growth(
+    case: str, source: str, data: dict[str, object]
+) -> None:
+    result = await Interpreter(Budget(Limits(max_steps=1000)), bindings=data).run(source)
+
+    assert result.error.kind == Kind.STEP_LIMIT_EXCEEDED, source
+
+
+async def test_shrinking_in_place_operations_are_not_charged_again() -> None:
+    # What they remove was charged when it was built; their running time is one
+    # pass over what they were given, stopped by the clock like any other loop.
+    result = await Interpreter(
+        Budget(Limits(max_steps=1000)), bindings={"s": SET, "half": HALF}
+    ).run("s.difference_update(half)\ns.intersection_update(half)\nlen(s)")
+
+    assert result.ok, result.error.message
+
+
 async def test_deep_but_ordinary_nesting_is_fine() -> None:
     assert (await run("[" * 150 + "1" + "]" * 150)).ok
 

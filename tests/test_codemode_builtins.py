@@ -19,9 +19,13 @@ class FakeHost:
     def __init__(self) -> None:
         self.logs: list[str] = []
         self.calls = 0
+        self.charges: list[int] = []
 
     def log(self, text: str) -> None:
         self.logs.append(text)
+
+    def charge(self, count: int) -> None:
+        self.charges.append(max(count, 0))
 
     async def call(self, function, /, *args, **kwargs):  # type: ignore[no-untyped-def]
         self.calls += 1

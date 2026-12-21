@@ -278,20 +278,23 @@ def _check_node(node: ast.AST) -> None:
             raise _located(
                 "assigning to an attribute is not available in Code Mode", node, _NO_ATTRIBUTE_STORE
             )
-    elif isinstance(node, ast.FunctionDef):
-        if node.decorator_list:
-            raise _located(
-                "decorators are not available in Code Mode",
-                node.decorator_list[0],
-                _STAY_IN_LANGUAGE,
-            )
+    elif isinstance(node, (ast.FunctionDef, ast.Lambda)):
+        if isinstance(node, ast.FunctionDef):
+            if node.decorator_list:
+                raise _located(
+                    "decorators are not available in Code Mode",
+                    node.decorator_list[0],
+                    _STAY_IN_LANGUAGE,
+                )
+            if getattr(node, "type_params", ()):
+                raise _located(
+                    "type parameters are not available in Code Mode", node, _STAY_IN_LANGUAGE
+                )
         if node.args.posonlyargs:
+            # bind_parameters does not bind them, so the call would fail at run time
+            # with a message about the wrong count; refusing before running says why.
             raise _located(
                 "positional-only parameters are not available in Code Mode", node, _STAY_IN_LANGUAGE
-            )
-        if getattr(node, "type_params", ()):
-            raise _located(
-                "type parameters are not available in Code Mode", node, _STAY_IN_LANGUAGE
             )
     elif isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:

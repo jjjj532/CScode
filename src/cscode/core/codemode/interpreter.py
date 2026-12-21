@@ -132,6 +132,10 @@ class Interpreter:
         """Append to the logs; ``print`` writes here."""
         self._logs.append(text)
 
+    def charge(self, count: int) -> None:
+        """Steps for what a builtin built in place: ``host.charge`` of the method wrappers."""
+        self.budget.step(max(count, 0))
+
     async def call(self, function: object, /, *args: object, **kwargs: object) -> object:
         """Run a callable for a builtin such as ``sorted(key=...)``."""
         result = cast("Callable[..., object]", function)(*args, **kwargs)
