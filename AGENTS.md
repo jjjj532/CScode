@@ -375,3 +375,6 @@ CScode 是一个 AI 编程助手，支持 Claude Code、Cursor 等主流 AI 编�
 - `codemode` flag 只在 `create_agent_v2` 经 `states_for(config)` 读一次，`AgentV2(codemode=)` 默认关。dev 构建下这个 flag 默认开——断言「系统提示 / 工具定义原样」的测试要固定 `CSCODE_FLAGS=-codemode`
 - `execute` 的 `Budget` 在每次 `execute()` 里新建，不挂在工具上：一次调用就是一个新程序、一份新预算
 - 预算错误是 `BaseException`，脚本和宿主的 `except Exception` 都不能吞掉它；别把它改成 `Exception` 的子类
+- 返回 `None` 的原位变异方法（`extend` / `update` 族）按**接收者增长量**计步（`Host.charge`），不能按返回值——`size(None)=0` 会让一步建任意多数据逃过预算（教训：extend 倍增 800k 项只花 36 步，自审修了切片/解包/f-string 却漏了 None 族）
+- 收缩型 `_update`（intersection/difference）不重复计费：所删数据在建时已计费，长耗时由每 1024 步的时钟纪律兜底（与 for 循环同纪律）
+- 集合运算的测试数据先验算增长方向：`set(range(5))` 与 `list(range(5))` 元素相同 → `update` 零增长；`symmetric_difference_update(子集)` 是收缩。增长为 0 时包装器如实计 0——先用探针看 `charge: 0` 是机制坏了还是数据没增长，再下结论
