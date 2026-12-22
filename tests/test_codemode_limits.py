@@ -3,13 +3,7 @@
 import pytest
 
 from cscode.core.codemode.diagnostic import DiagnosticKind
-from cscode.core.codemode.limits import (
-    CLOCK_INTERVAL,
-    Budget,
-    BudgetExceeded,
-    Limits,
-    fit_output,
-)
+from cscode.core.codemode.limits import Budget, BudgetExceeded, Limits, fit_output
 
 # ─── Limits ────────────────────────────────────────────────────────
 
@@ -71,13 +65,13 @@ def test_tool_calls_past_the_limit_are_refused_and_recorded_in_order() -> None:
     assert budget.tool_calls == ["read", "bash"], "the refused call is not recorded"
 
 
-def test_the_clock_is_read_only_every_so_many_steps() -> None:
+def test_the_clock_is_read_at_every_step() -> None:
+    # A step on large data can take a while; the time limit has to hold right after it,
+    # not a thousand steps later.
     now = [100.0]
     budget = Budget(Limits(timeout_ms=1000), clock=lambda: now[0])
-    now[0] = 101.5  # already past the deadline, but no step has looked at the clock yet
+    now[0] = 101.5  # already past the deadline
 
-    for _ in range(CLOCK_INTERVAL - 1):
-        budget.step()
     with pytest.raises(BudgetExceeded) as excinfo:
         budget.step()
 
@@ -85,13 +79,31 @@ def test_the_clock_is_read_only_every_so_many_steps() -> None:
     assert "1 second" in excinfo.value.diagnostic.message
 
 
-def test_a_charged_bulk_result_also_reads_the_clock() -> None:
+def test_one_slow_step_is_the_most_the_limit_can_be_overrun_by() -> None:
+    # Every read of the clock advances it by a fifth of the limit: five steps fit, not 1024.
+    now = [0.0]
+
+    def ticking() -> float:
+        now[0] += 0.2
+        return now[0]
+
+    budget = Budget(Limits(timeout_ms=1000, max_steps=10**9), clock=ticking)
+    for _ in range(5):
+        budget.step()
+
+    with pytest.raises(BudgetExceeded) as excinfo:
+        budget.step()
+
+    assert excinfo.value.diagnostic.kind == DiagnosticKind.TIMEOUT_EXCEEDED
+
+
+def test_a_charged_bulk_result_reads_the_clock_too() -> None:
     now = [0.0]
     budget = Budget(Limits(timeout_ms=1000, max_steps=10**9), clock=lambda: now[0])
     now[0] = 5.0
 
     with pytest.raises(BudgetExceeded):
-        budget.step(CLOCK_INTERVAL)
+        budget.step(5000)
 
 
 # ─── Output budget ─────────────────────────────────────────────────

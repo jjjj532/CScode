@@ -7,7 +7,7 @@ import pytest
 from cscode.core.codemode.analysis import ALLOWED_EXPRESSIONS, ALLOWED_STATEMENTS
 from cscode.core.codemode.diagnostic import DiagnosticKind as Kind
 from cscode.core.codemode.interpreter import Interpreter
-from cscode.core.codemode.limits import CLOCK_INTERVAL, Budget, Limits
+from cscode.core.codemode.limits import Budget, Limits
 
 
 async def run(source: str, **limits: int) -> object:
@@ -464,6 +464,9 @@ GUARD_CASES = [
     ("a huge shift", "1 << (10**7)"),
     ("a huge range", "list(range(10**9))"),
     ("a huge format width", "f'{1:{10**9}}'"),
+    # `**` and `<<` have a bit budget; `*` must not be the way around it. Eight squarings
+    # from the largest `**` allowed would reach 2.5M bits; the seventh is already refused.
+    ("a huge product", "x = 2 ** 10000\nfor _ in range(8):\n    x = x * x\nx % 7"),
 ]
 
 
@@ -473,6 +476,14 @@ async def test_a_huge_value_is_refused_before_it_is_built(case: str, source: str
 
     assert not result.ok
     assert "ValueError" in result.error.message and "too large" in result.error.message
+
+
+async def test_an_integer_up_to_the_bit_cap_still_works() -> None:
+    # 10001 bits from `**`, then three doublings by `*`: 80001 bits, under the cap of 100000.
+    result = await run("x = 2 ** 10000\nx = x * x\nx = x * x\nx = x * x\nx % 7")
+
+    assert result.ok, result.error.message
+    assert result.value == 4, "2^80000 mod 7"
 
 
 async def test_a_bulk_result_is_charged_to_the_step_budget() -> None:
@@ -502,6 +513,8 @@ COPY_CASES = [
     ),
     ("an f-string of a large value", "f'{big}'", {"big": BIG}),
     ("a repr conversion in an f-string", "f'{big!r}'", {"big": BIG}),
+    ("a slice assignment", "xs = []\nxs[0:0] = big", {"big": BIG}),
+    ("a slice assignment that doubles", "xs = list(range(8))\nfor _ in range(20):\n    xs[len(xs):] = xs\nlen(xs)", {}),
 ]
 
 
@@ -566,10 +579,27 @@ async def test_deep_but_ordinary_nesting_is_fine() -> None:
     assert (await run("[" * 150 + "1" + "]" * 150)).ok
 
 
-def test_the_clock_is_not_read_on_every_step() -> None:
+def test_the_clock_is_read_at_every_step() -> None:
     reads = []
     budget = Budget(Limits(), clock=lambda: reads.append(1) or 0.0)
-    for _ in range(CLOCK_INTERVAL - 1):
+    for _ in range(7):
         budget.step()
 
-    assert len(reads) == 1, "only the constructor read it"
+    assert len(reads) == 8, "once when the budget was made, then once per step"
+
+
+async def test_a_loop_of_slow_steps_stops_at_the_time_limit_not_a_thousand_steps_later() -> None:
+    # Each read of the clock advances it by a fifth of the limit. With the clock read every
+    # step the loop stops after a handful of steps; read every 1024, it would run 1024 of them.
+    now = [0.0]
+
+    def ticking() -> float:
+        now[0] += 0.2
+        return now[0]
+
+    budget = Budget(Limits(timeout_ms=1000, max_steps=10**9), clock=ticking)
+
+    result = await Interpreter(budget).run("while True:\n    pass")
+
+    assert result.error.kind == Kind.TIMEOUT_EXCEEDED
+    assert budget.steps <= 8, f"{budget.steps} steps ran before the limit was noticed"

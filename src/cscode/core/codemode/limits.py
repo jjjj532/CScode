@@ -13,10 +13,6 @@ from typing import Final
 
 from cscode.core.codemode.diagnostic import Diagnostic, DiagnosticKind
 
-CLOCK_INTERVAL: Final = 1024
-"""Steps between two reads of the clock: often enough to stop a loop that never awaits,
-rare enough to go unnoticed."""
-
 _LIMIT_FIELDS: Final = ("timeout_ms", "max_tool_calls", "max_steps", "max_output_bytes")
 
 _TRUNCATED_HINT: Final = "Print less, or select the part you need before returning it."
@@ -84,9 +80,12 @@ class Budget:
         self.deadline = clock() + limits.timeout_ms / 1000
 
     def step(self, count: int = 1) -> None:
-        """Charge ``count`` steps; a loop that never awaits is stopped here."""
-        before = self.steps
-        self.steps = before + count
+        """Charge ``count`` steps; a loop that never awaits is stopped here.
+
+        The clock is read on every step: a step on large data can take a while, and the
+        time limit has to hold right after it, not a thousand steps later.
+        """
+        self.steps += count
         if self.steps > self.limits.max_steps:
             raise BudgetExceeded(
                 Diagnostic(
@@ -95,8 +94,7 @@ class Budget:
                     suggestions=("Filter and sort with tools instead of looping over every item.",),
                 )
             )
-        if before // CLOCK_INTERVAL != self.steps // CLOCK_INTERVAL:
-            self.check_clock()
+        self.check_clock()
 
     def check_clock(self) -> None:
         """Read the clock; the wall-clock limit is enforced here between awaits."""

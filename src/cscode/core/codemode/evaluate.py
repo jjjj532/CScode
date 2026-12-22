@@ -37,8 +37,11 @@ MAX_SEQUENCE: Final = 10_000_000
 """Longest string or sequence a script may build in one operation."""
 MAX_EXPONENT: Final = 10_000
 MAX_SHIFT: Final = 10_000
-MAX_BITS: Final = 1_000_000
-"""Largest integer, in bits, that ``**`` or ``<<`` may build."""
+MAX_BITS: Final = 100_000
+"""Largest integer, in bits, that ``**``, ``<<`` or ``*`` may build. Dividing one big
+integer by another is quadratic in CPython: measured at 0.31 s for a million bits and
+4 ms here. Python itself refuses to print an integer of more than 4300 digits, a seventh
+of what this allows."""
 MAX_FORMAT_NUMBER: Final = 1_000_000
 """Largest number anywhere in a format spec, a width or a precision."""
 _TOO_LARGE: Final = " is too large for Code Mode"
@@ -68,6 +71,11 @@ def _multiply(left: object, right: object) -> object:
                 raise ValueError(
                     f"repeating a {len(sequence)}-item sequence {count} times{_TOO_LARGE}"
                 )
+    if type(left) is int and type(right) is int:
+        # `**` and `<<` have a bit budget; without this, repeated squaring walks around it.
+        left_bits, right_bits = left.bit_length(), right.bit_length()
+        if left_bits + right_bits > MAX_BITS:
+            raise ValueError(f"multiplying a {left_bits}-bit by a {right_bits}-bit integer{_TOO_LARGE}")
     return operator.mul(left, right)
 
 
@@ -300,7 +308,13 @@ async def bind(run: Interpreter, target: ast.expr, value: object, scope: Scope) 
         scope.names[target.id] = value
     elif isinstance(target, ast.Subscript):
         container = await run.eval(target.value, scope)
-        cast("Any", container)[await run.eval(target.slice, scope)] = value
+        index = await run.eval(target.slice, scope)
+        if isinstance(index, slice) and isinstance(container, list):
+            before = len(container)
+            cast("Any", container)[index] = value
+            run.budget.step(max(len(container) - before, 0))  # it adds in place, like extend
+        else:
+            cast("Any", container)[index] = value
     elif isinstance(target, (ast.Tuple, ast.List)):
         await unpack(run, target, list(iter_values(value)), scope)
     else:
