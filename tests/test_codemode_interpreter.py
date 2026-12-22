@@ -465,7 +465,7 @@ GUARD_CASES = [
     ("a huge range", "list(range(10**9))"),
     ("a huge format width", "f'{1:{10**9}}'"),
     # `**` and `<<` have a bit budget; `*` must not be the way around it. Eight squarings
-    # from the largest `**` allowed would reach 2.5M bits; the seventh is already refused.
+    # from this start would reach 2.56M bits; the fourth (160016 bits) is already refused.
     ("a huge product", "x = 2 ** 10000\nfor _ in range(8):\n    x = x * x\nx % 7"),
 ]
 
