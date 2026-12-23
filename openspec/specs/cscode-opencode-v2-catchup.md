@@ -51,7 +51,7 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | C-4 | `sleep 300` 30s 时转后台并返回 job id，完成后父会话收到结果；重开桌面端 scrollback 仍在 |
 | C-5 | 80% 阈值时后台已生成摘要；10 张大图触发 413 后自动裁剪成功 |
 | C-6 | kill MCP server 后工具仍在 `GET /tools`，重启后下次调用成功 |
-| C-7 | 默认配置（on）下「列目录并读第一个文件」只 1 次 `execute`；沙箱外写入被拒；flag off 时与现状一致 |
+| C-7 | 默认配置（on）下「列目录并读第一个文件」只 1 次 `execute`；脚本无法直接读写文件，写文件只能经 `tools.write`，与原生 `write` 调用受同一套权限规则约束；含 `import` / `open` / `eval` / `__class__` / 类 / `with` / `async` 的脚本在运行前被拒绝；flag off 时与现状一致 |
 | C-8 | 放 skill 文件后 `GET /skill` 出现；连续 put 3 条 entry 后 prompt cache 命中 |
 | C-9 | 每分钟 automation 90s 内触发；pause 后不触发 |
 | C-12 | 插件替换模型响应为固定文本；同名工具后者覆盖、dispose 后前者恢复；插件 sleep 5s 时 `/api/health` 即时 200 |
@@ -68,7 +68,7 @@ Rust/Rune 语言迁移（技术栈决策）、OpenCode 自有云（Go/Zen/Consol
 | C-5a | 真实摘要的质量；摘要成功后下一轮上下文的实际效果 | 触发与调度已用假摘要器验证（30 个测试）；真实服务器在 provider 403 下只走通「摘要失败 → 保留历史」；窗口大小暂用 `compaction.context_window` 配置代替 models.dev（C-16） |
 | C-5b | provider 拒绝（413 / 上下文超限）后的恢复；`prompt.source: "live"`；`context/raw`；`session.context` | 未开始，需真实 provider 才能验证 |
 | C-6 | 模型在真实对话中选择并调用 MCP 工具、看到结果后继续 | 只证明了工具在 agent 实际使用的注册表里、且经注册表调用成功（manager / 端点测试 + 真实服务进程冒烟）；传输层对官方 SDK 构建的 server 实测通过。模型是否会用，未验证 |
-| C-7a | 默认配置下 prompt「列出 /tmp 并读取第一个文件」只产生 1 次 `execute` 调用；现有工具链的真实回归；模型写出的 Python 是否落在子集内，不在时的诊断是否足以让它改正 | 已用假 LLM 证明：flag 开时模型只看到直出工具与 `execute`，系统提示含说明与目录，flag 关时工具定义与系统提示逐项不变（`test_codemode_wiring.py`）；脚本经 `execute` 走同一个 `settle`，`all_settled` 两次 settle 一次结果，`ToolError` 可捕获（`test_codemode_tools.py`、`test_codemode_execute.py`）。模型会不会写、写得对不对，未验证。另：§4.2 的「沙箱外写入被拒」已被决策 D6 取代（不接子进程沙箱，隔离来自「程序只能调用工具」），对应的可实测项是设计 §4 验收第 5 条（含 `import` / `open` / `eval` / `__class__` / 类 / `with` / `async` 的脚本在运行前被拒绝），已由 `test_codemode_analysis.py` 覆盖；§4.2 那一行尚未改写 |
+| C-7a | 默认配置下 prompt「列出 /tmp 并读取第一个文件」只产生 1 次 `execute` 调用；现有工具链的真实回归；模型写出的 Python 是否落在子集内，不在时的诊断是否足以让它改正 | 已用假 LLM 证明：flag 开时模型只看到直出工具与 `execute`，系统提示含说明与目录，flag 关时工具定义与系统提示逐项不变（`test_codemode_wiring.py`）；脚本经 `execute` 走同一个 `settle`，`all_settled` 两次 settle 一次结果，`ToolError` 可捕获（`test_codemode_tools.py`、`test_codemode_execute.py`）。模型会不会写、写得对不对，未验证。另：§4.2 的「沙箱外写入被拒」已被决策 D6 取代（不接子进程沙箱，隔离来自「程序只能调用工具」），对应的可实测项是设计 §4 验收第 5 条（含 `import` / `open` / `eval` / `__class__` / 类 / `with` / `async` 的脚本在运行前被拒绝），已由 `test_codemode_analysis.py` 覆盖；§4.2 那一行已于 2026-12-23 改写（原文「沙箱外写入被拒」假定的是子进程沙箱的目录级限制，C-7a 不提供，原生的 `write` 工具今天也没有） |
 
 补跑条件：Token Plan 续费或更换可用 provider。补跑时逐项销账并在本表标注日期。
 

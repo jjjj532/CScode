@@ -261,6 +261,14 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 - **验收**：project A 开 auto-accept、B 不开，B 的写操作仍弹权限；managed 文件 deny `server.pair` 后配对端点 403（C-17 后生效，先做策略求值单测）。
 - **依赖**：C-1。**复杂度**：M。
 
+> **候选增项（2026-12-23 登记，未获批）：目录级写保护。** 来自 C-7a 收尾时对 spec §4.2「沙箱外写入被拒」的澄清：那一条假定的是子进程沙箱的目录限制，CScode 不接那套沙箱（设计决策 D6），而原生的写工具今天也没有目录限制。
+> - **CScode 起点**：三个会写文件的工具 `tools2/write.py`、`edit.py`、`apply_patch.py` 都不限制路径，进程用户能写的地方都能写（`write` 还会自动创建父目录）；权限过滤只按工具名（`core/tool_registry.py:130`），不看写到哪个目录。两个相关的实现都存在但都没接线：`core/external_directory.py` 的 `ExternalDirectoryStore.is_approved()` 只被 server 的查询端点调用（`server/app.py:2057-2104`），没有工具在写之前问它；`core/fs_protected.py` 的 `ProtectedPaths` 包外 0 处 import。Code Mode 的 `tools.write` 走同一个 `settle`，所以情况相同，没有更差。
+> - **对齐目标**：参考实现的写工具（`core/src/tool/plugin/write.ts`）——相对路径在当前目录内解析，目录内的绝对路径直接接受，目录外的绝对路径先过一次单独的 `external_directory` 审批（`core/src/file-access.ts`），再过编辑权限。
+> - **候选范围**（需设计后定）：可写根 = 项目目录 + 已审批的外部目录；三个写工具在落盘前检查，越界则拒绝并给出可操作的提示（如何审批该目录）；原生调用与 Code Mode 的 `tools.write` 同一条规则。
+> - **验收草案**：项目目录内的写入照常；目录外未审批的写入被拒且提示明确；经现有审批端点加入后可写；Code Mode 的 `tools.write` 与原生 `write` 行为一致。
+> - **设计时要回答**：`bash` / `pty` 等能间接写文件的工具不在范围内，如何向用户说明；与 `ProtectedPaths`（关键文件保护）的关系；越界是直接报错，还是走现有的权限询问。
+> - **门禁**：未获批。这是改变工具行为的安全相关功能，实现前需先确认需求、出设计，再批准任务清单。
+
 #### C-14 Artifacts / Blob / Media / Forms
 - **对齐目标**：`artifacts.providers/list/create/get/update/delete/view` + `artifact_publish` 权限提示（v2.2.4/v2.5.0）；`blob.*` 6 端点 + `blob_v2/blob_ref_v2` 内容寻址；`media.get` + session media blobs（v2.2.0/v2.4.6）；`session.form.list/create/get/reply/cancel` + MCP elicitation（v2.1.4）。
 - **CScode 起点**：`app.py:98` `_collect_new_artifacts` 仅按扩展名扫 `/tmp`；无 blob/media/form；有 Question 系统（`core/question` 相关）可复用应答通道。
@@ -372,6 +380,8 @@ C-0 ─┬─ C-1 ─┬─ C-2 ── C-3 ─┬─ C-4
 | 5 | OpenCode 自有云（Go / Zen / Console） | 跳过 | ✅ 用户确认 |
 | — | 本轮目标 | **用现有技术栈 1:1 复刻 OpenCode v2.5.1 的功能与行为** | ✅ 用户明确 |
 | — | 门禁 | `Task Approved` 2026-12-14 | ✅ 可执行 |
+| 6 | 目录级写保护 | 登记为 C-13 的候选增项，不并入 C-7；只登记，实现前另走门禁 | ✅ 用户确认 2026-12-23 |
+| 7 | spec §4.2 的 C-7 行 | 「沙箱外写入被拒」改写为与实现相符的表述（C-7 不接子进程沙箱，见 C-7 设计决策 D6） | ✅ 用户确认 2026-12-23 |
 
 ### 7.1 Code Mode 是什么（决策 3 的背景）
 
