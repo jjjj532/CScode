@@ -28,29 +28,29 @@ except ImportError:
     _WATCHDOG_AVAILABLE = False
     FileSystemEvent = object  # type: ignore[assignment, misc]
     FileSystemEventHandler = object  # type: ignore[assignment, misc]
-    Observer = object  # type: ignore[assignment, misc]
+    Observer = object  # type: ignore[assignment, misc, unused-ignore]
 
 _WATCHDOG_INSTALL_HINT = (
     "watchdog is not installed. Install it with: pip install watchdog"
 )
 
 
-class _ChangeHandler(FileSystemEventHandler):  # type: ignore[valid-type, misc]
+class _ChangeHandler(FileSystemEventHandler):  # type: ignore[valid-type, misc, unused-ignore]
     """Internal watchdog event handler that delegates to a callback."""
 
     def __init__(self, callback: EventCallback | None) -> None:
         super().__init__()
         self._callback = callback
 
-    def on_created(self, event: FileSystemEvent) -> None:  # type: ignore[valid-type, misc]
+    def on_created(self, event: FileSystemEvent) -> None:  # type: ignore[valid-type, misc, unused-ignore]
         if not event.is_directory:
             self._safe_notify(str(event.src_path), "created")
 
-    def on_modified(self, event: FileSystemEvent) -> None:  # type: ignore[valid-type, misc]
+    def on_modified(self, event: FileSystemEvent) -> None:  # type: ignore[valid-type, misc, unused-ignore]
         if not event.is_directory:
             self._safe_notify(str(event.src_path), "modified")
 
-    def on_deleted(self, event: FileSystemEvent) -> None:  # type: ignore[valid-type, misc]
+    def on_deleted(self, event: FileSystemEvent) -> None:  # type: ignore[valid-type, misc, unused-ignore]
         if not event.is_directory:
             self._safe_notify(str(event.src_path), "deleted")
 
@@ -156,7 +156,7 @@ class FilesystemWatcher:
         if not self._paths:
             raise RuntimeError("No paths configured for watching")
         self._ensure_observer()
-        assert isinstance(self._observer, Observer)  # type: ignore[assignment]
+        assert isinstance(self._observer, Observer)  # type: ignore[arg-type, unused-ignore]
         for p in self._paths:
             self._observer.schedule(self._handler, p, recursive=False)
         self._observer.start()
@@ -168,7 +168,7 @@ class FilesystemWatcher:
         if not self._is_running:
             logger.debug("FilesystemWatcher already stopped")
             return
-        if self._observer is not None and isinstance(self._observer, Observer):  # type: ignore[assignment]
+        if self._observer is not None and isinstance(self._observer, Observer):  # type: ignore[arg-type, unused-ignore]
             self._observer.stop()
             self._observer.join()
         self._is_running = False

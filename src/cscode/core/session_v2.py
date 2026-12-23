@@ -41,7 +41,7 @@ class AdmittedInput:
 class SessionInput:
     """Manages admitted inputs for a session"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._steers: list[AdmittedInput] = []
         self._queue: list[AdmittedInput] = []
         self._lock = asyncio.Lock()

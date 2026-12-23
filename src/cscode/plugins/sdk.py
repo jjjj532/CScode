@@ -31,7 +31,7 @@ class PluginSDK:
             return cls
         return decorator
 
-    def context_source(self, key: str, baseline: Callable[[str], str] | None = None, update: Callable[[str, str], str] | None = None) -> Callable:
+    def context_source(self, key: str, baseline: Callable[[str], str] | None = None, update: Callable[[str, str], str] | None = None) -> Callable[[Callable[[], Awaitable[str]]], Callable[[], Awaitable[str]]]:
         """Register a system context source.
 
         Can be used as a decorator on an async function that loads the context value.

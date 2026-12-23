@@ -4,12 +4,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Final, TypedDict
 
 import httpx
 
 # Provider tool definitions
-ANTHROPIC_TOOLS = {
+
+
+class _ToolSpec(TypedDict, total=False):
+    """A provider-defined tool as the constants below spell it out.
+
+    Anthropic names the schema ``input_schema`` and OpenAI names it ``parameters``;
+    the rest is the same for both.
+    """
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    parameters: dict[str, Any]
+
+
+ANTHROPIC_TOOLS: Final[dict[str, _ToolSpec]] = {
     "web_search": {
         "name": "web_search",
         "description": "Search the web for information",
@@ -22,7 +37,7 @@ ANTHROPIC_TOOLS = {
     },
 }
 
-OPENAI_TOOLS = {
+OPENAI_TOOLS: Final[dict[str, _ToolSpec]] = {
     "web_search": {
         "name": "web_search",
         "description": "Search the web for current information",

@@ -16,7 +16,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parent.parent.parent.parent
 
@@ -45,8 +45,8 @@ def get_canonical_version() -> str:
     return m.group(1)
 
 
-_VERSION_PATTERNS: Final[list[tuple[str, str, str]]] = [
-    # (relative_path, regex, label)
+# (relative_path, regex or None for JSON, label)
+_VERSION_PATTERNS: Final[list[tuple[str, str | None, str]]] = [
     ("src/cscode/__init__.py", r'__version__\s*=\s*["\']([^"\']+)["\']', "canonical"),
     ("src/cscode/server/app.py", r'version\s*=\s*["\']([^"\']+)["\']', "FastAPI(version=...)"),
     ("src/cscode/mcp/client.py", r'"version":\s*"([^"]+)"', "MCP client"),
@@ -68,7 +68,9 @@ def _read_version(rel_path: str, pattern: str | None) -> str | None:
     if pattern is None:
         try:
             data = json.loads(raw)
-            return data.get("version")
+            # A JSON "version" is a string in every file this reads; the cast keeps the
+            # annotation honest without changing what a malformed file returns.
+            return cast("str | None", data.get("version"))
         except (json.JSONDecodeError, KeyError):
             return None
 

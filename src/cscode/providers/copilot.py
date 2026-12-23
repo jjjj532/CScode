@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -114,7 +114,8 @@ class CopilotOAuth:
                 headers={"Accept": "application/json"},
             )
             response.raise_for_status()
-            return response.json()
+            # httpx's json() is typed Any; these endpoints answer with a JSON object.
+            return cast("dict[str, Any]", response.json())
         finally:
             if close_client:
                 await client.aclose()
@@ -225,7 +226,8 @@ class CopilotProvider:
             raise ValueError("Unauthorized - check token")
         response.raise_for_status()
         data = response.json()
-        return data.get("models", [])
+        # "models" is a list of objects; the cast only states what the endpoint answers.
+        return cast("list[dict[str, Any]]", data.get("models", []))
 
     async def chat(
         self,
@@ -262,7 +264,7 @@ class CopilotProvider:
             json=payload,
         )
         response.raise_for_status()
-        return response.json()
+        return cast("dict[str, Any]", response.json())
 
     async def aclose(self) -> None:
         await self.client.aclose()

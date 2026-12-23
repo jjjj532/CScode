@@ -260,7 +260,7 @@ def create_builtin_context() -> SystemContext:
     def baseline_env(env: dict[str, str]) -> str:
         return f"Environment: {env.get('os', 'unknown')}/{env.get('platform', 'unknown')}"
 
-    def update_env(old: dict, new: dict) -> str:
+    def update_env(old: dict[str, str], new: dict[str, str]) -> str:
         changes = []
         for k in set(old.keys()) | set(new.keys()):
             if old.get(k) != new.get(k):

@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 def _get_keyring() -> Any | None:
     """Try to import keyring; return the module or None."""
     try:
-        import keyring  # type: ignore[import-not-found]
+        # Both codes on purpose: without keyring installed the import is not found, with it
+        # (and its stubs) that ignore would itself be unused.
+        import keyring  # type: ignore[import-not-found, unused-ignore]
 
         return keyring
     except ImportError:

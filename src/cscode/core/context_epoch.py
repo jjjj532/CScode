@@ -213,10 +213,10 @@ class SessionContextEpoch:
         reconcile_result = await sc_reconcile(context, previous_snapshot)
 
         match reconcile_result:
-            case _ if hasattr(reconcile_result, "text") and reconcile_result.text:  # type: ignore[union-attr]
+            case _ if hasattr(reconcile_result, "text") and reconcile_result.text:  # type: ignore[union-attr, unused-ignore]
                 # Updated — return update description
                 logger.debug("SessionContextEpoch.prepare: context changed for session=%s", session_id)
-                return (reconcile_result.text, baseline_seq)  # type: ignore[union-attr]
+                return (reconcile_result.text, baseline_seq)  # type: ignore[union-attr, unused-ignore]
             case _:
                 # Unchanged or blocked — return baseline
                 return (baseline_text, baseline_seq)
