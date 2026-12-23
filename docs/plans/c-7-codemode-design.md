@@ -1,6 +1,6 @@
 # C-7 Code Mode — 设计（Design is Truth）
 
-**迭代**: C-7 · **日期**: 2026-12-19 至 22 · **状态**: 决策已定；C-7a 已 `Task Approved`，2026-12-19 至 20 实现并本地提交，2026-12-21 完成独立评审（§7.6）与对评审修复的复核（§7.7），复核所做三处修复已于 2026-12-22 本地提交（`730f34b`）；本地 `main` 领先 origin 10 个提交，未推送
+**迭代**: C-7 · **日期**: 2026-12-19 至 23 · **状态**: 决策已定；C-7a 已 `Task Approved`，2026-12-19 至 22 实现并走完四轮评审闭环（§7.5–§7.7 与评审报告），2026-12-23 清掉既有 mypy 错误与一处测试环境泄漏后三道门禁全绿（见 §7 状态）。真实 LLM 验收按 spec §4.3 暂缓
 **门禁**: D1–D6 已由用户于 2026-12-19 确认（见 §1）；C-7a 的任务清单（§6）已于 2026-12-19 获 `Task Approved`。C-7b / C-7c 未获批
 **参照**: `github/opencode-dev-12/packages` — `packages/codemode`（README、`codemode.ts`、`catalog`、`tool-runtime.ts`、`tool-schema.ts`）、`core/src/codemode/*`（`tool.ts`、`catalog.ts`、`instructions.ts`、`repl.ts`、`agents.ts`…）、`core/src/tool/runtime.ts`、`core/src/tool/model-policy.ts`、`core/src/tool/plugin/*`；npm registry（`psychoscript`）；PyPI（`quickjs`）
 
@@ -31,9 +31,9 @@
 | D1 | 脚本语言与运行时 | **Python 子集语言**，用 CScode 现有的 Python 栈实现（Python 自带的 `ast` 解析 + 自己的白名单求值器）。不引入 Node、不引入原生 JS 引擎、不用 Python 再写一个类 JS 解释器。功能与 OpenCode 的 Code Mode 一一对应，只是脚本语法是 Python |
 | D2 | 默认开关 | **注册为普通 flag `codemode`**：local / dev 默认开，release 默认关；等语言的符合性测试通过后再改为非实验特性。（这改掉了此前「不做 off 过渡」的决定。） |
 | D3 | 切片 | C-7a / C-7b / C-7c，见 §2 |
-| D4 | Bun 专有全局对象 | 不复刻；用 `tools.read` / `tools.write` / `tools.glob` 代替。登记为偏差 |
-| D5 | `fetch` 全局 | C-7a 不做；在此之前 `webfetch` 作为普通工具经 `tools` 调用，所以 C-7a 不隐藏 `webfetch`。登记为偏差 |
-| D6 | 子进程沙箱 | 不接。受限解释器的隔离来自「程序只能调用工具」这一构造 |
+| D4 | Bun 专有全局对象 | 不复刻；读写文件用 `tools.read` / `tools.write` 代替。**列目录用 `tools.ls` 或 `tools.bash`**：`glob` 在 `bash` 可用时被隐藏（§3.6，默认配置就是如此），只有 `bash` 被禁时脚本才调得到 `tools.glob`。（原文写的是「用 `tools.glob` 代替」，与 §3.6 不符；2026-12-23 更正，决定本身不变。）登记为偏差 |
+| D5 | `fetch` 全局 | C-7a 不做；在此之前 `webfetch` 作为普通工具经 `tools` 调用，所以 C-7a 不隐藏 `webfetch`。登记为偏差。（2026-12-23 重新评估，决定不变，但记下缺口：`webfetch` 只支持 GET，不能带请求头和请求体；参考实现的 `fetch` 可以。脚本要调需要 POST 或鉴权头的 API，只能走 `tools.bash` + curl。是否给 `webfetch` 加 method / headers / body 是另一个工具级任务，需单独设计） |
+| D6 | 子进程沙箱 | 不接。受限解释器的隔离来自「程序只能调用工具」这一构造。**残余风险（2026-12-23 重新评估后写明，决定不变）**：解释器在进程内运行，一步的耗时就是事件循环被占的时间，所以时限的实际含义是「时限 + 最慢的一步」；一个不调工具的死循环最多让整个服务卡到时限（默认 120 秒）。评审四轮在这片找到的都是资源耗尽类问题，已全部修复。现有的 `sandbox/runner.py` 不能直接接上：解释器要异步回调进程内的工具，子进程方案需要一条 RPC 通道，是重新设计。单用户的桌面端 / TUI 可接受；如果要做多租户服务端，重新评估 |
 
 **与 OpenCode 的偏差（均已登记）**：脚本语言是 Python 而不是 JavaScript；`execute` 的说明文本与目录里的签名相应改写；D4、D5；没有后台续跑与可挂起快照（C-7c 之前）。
 
@@ -165,9 +165,9 @@ Code Mode 开启时，给模型的系统提示追加一段说明与目录：
 
 ## 7. As-built（C-7a，2026-12-19 至 20）
 
-**状态**：任务 1–10 完成。提交：`3eb288c`（解释器与门面）、`74b7ccc`（接线与 flag）、`757dfe3`（文档）、评审的 `91a8266`（修复）与 `0a1285e`（评审文档）、复核的 `730f34b`（修复）及本提交（文档）。本地 `main` 领先 origin 10 个提交，**未推送**。
+**状态**：任务 1–10 完成。提交：`3eb288c`（解释器与门面）、`74b7ccc`（接线与 flag）、`757dfe3`（文档）、评审的 `91a8266`（修复）与 `0a1285e`（评审文档）、复核的 `730f34b`（修复）与 `35b4184`（文档）、评审轮 3 与归档 `b2cd9e4` / `debe0ae`，以及 2026-12-23 的收尾提交（测试环境泄漏、既有 mypy 错误、本文档）。
 
-最新验证（复核修复之后，2026-12-21）：codemode 的 10 个测试文件 + `test_flags` / `test_app_agent` / `test_agent_modes` 共 453 通过（Python 3.14.3）、443 通过（3.11.15）；全量 `pytest tests/` **3407 通过、2 失败、8 跳过**（8 分 26 秒，无并行命令）；`ruff check src/` 通过；mypy 在触及的 18 个模块无错误。2 个失败是 `test_worktree.py` 原有的顺序相关失败，单独跑通过。全量 `mypy src/` 另有 27 个错误，分布在 9 个未触及的文件（`fs_watcher`、`provider_tools`、`copilot` 等）——已在基线提交 `b9d521a` 上用临时 worktree 复现，是既有问题，未处理；`tests/test_app_agent.py` 的 2 个 ruff 错误同理。独立评审已做（7.6）；7.7 的三处修复是作者写的，还没有人独立核过。
+最新验证（2026-12-23，收尾之后）：codemode 的 10 个测试文件 + `test_flags` / `test_app_agent` / `test_agent_modes` 共 453 通过（Python 3.14.3）、443 通过（3.11.15）；全量 `pytest tests/` **3409 通过、0 失败、8 跳过**（10 分 12 秒，无并行命令）；`ruff check src/` 通过；**`mypy src/` 全量无错误**（270 个源文件）。验收第 6 条至此满足。此前的两个「既有问题」都已处理：2 个顺序失败的根因是 `test_i18n` 删掉了进程的 locale 变量没还原，已修；27 个既有 mypy 错误是类型标注问题，已清（不改行为）。独立评审已做（§7.6），复核的三处修复也已独立实证（报告轮 3）。
 
 ### 7.1 模块
 

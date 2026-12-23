@@ -364,6 +364,8 @@ CScode 是一个 AI 编程助手，支持 Claude Code、Cursor 等主流 AI 编�
 - **全量 pytest 运行期间不要并行执行其它命令**（包括 codegraph / grep）：实测并行做核查时全量从 8.5 分钟拖到 17 分钟，并触发了一个对时序敏感的测试。把核查、文档写到运行前后去做
 - 测试里的 `asyncio.Event` 不要放模块级：它绑定到第一个等待它的事件循环，而 pytest-asyncio 每个测试一个 loop（报 "bound to a different event loop"）；每个测试自己建
 - 测试环境是 Python 3.14，mypy / ruff 的目标是 3.11：新包提交前用 `uv run --isolated --python 3.11 --with pytest --with pytest-asyncio --with-editable . pytest <文件>` 验一次（`--isolated` 不动项目的 `.venv`）
+- 测试**不要直接改真实环境**（`os.environ[...] = …` / `os.environ.pop(...)`），用 `monkeypatch.setenv` / `delenv`（自动还原）。教训：`test_i18n` 删了 `LANG` / `LC_*` 没还原，macOS 退回系统默认的中文 locale，后面 worktree 测试调 git 得到中文报错，2 个测试在全量里顺序失败，被当成「原有失败」带了好几轮。遇到「单独跑过、全量里挂」的测试，先把两个文件放进同一次 pytest 运行里复现（2 秒），不要靠 8 分钟的全量去猜
+- 断言不要匹配**外部命令的报错语言**（git、shell 等会跟着 locale 变），匹配我们自己包装的稳定前缀（如 `git worktree list --porcelain failed`）
 
 ## Code Mode 系统注意事项（Ratchet Rules）
 - `asyncio.gather(..., return_exceptions=True)` 会把 `BaseException` **当结果返回**（3.11 / 3.14 实测），别指望它传播 `BudgetExceeded`。`all_settled` 用 `asyncio.wait(FIRST_EXCEPTION)` 循环：发现非 `Exception` 的失败，先取消兄弟任务、等它们收尾，再重抛（教训：最初的写法把预算错误变成一条 rejected 结果，兄弟任务继续跑）
