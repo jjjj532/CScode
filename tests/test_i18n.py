@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from cscode.core.i18n import (
@@ -74,19 +72,18 @@ class TestI18n:
         assert i18n_en.is_chinese is False
         assert i18n_zh.is_chinese is True
 
-    def test_detect_locale_en(self) -> None:
-        # Clear any Chinese locale env vars
+    def test_detect_locale_en(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Clear any Chinese locale env vars. monkeypatch restores them afterwards: deleting
+        # them for real changed the language git speaks for every later test in the process.
         for var in ("LANG", "LC_ALL", "LC_MESSAGES"):
-            os.environ.pop(var, None)
+            monkeypatch.delenv(var, raising=False)
         detected = I18n.detect_locale()
         assert detected == LANG_EN
 
-    def test_detect_locale_zh(self) -> None:
-        os.environ["LANG"] = "zh_CN.UTF-8"
+    def test_detect_locale_zh(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LANG", "zh_CN.UTF-8")
         detected = I18n.detect_locale()
         assert detected == LANG_ZH
-        # Clean up
-        os.environ.pop("LANG", None)
 
     def test_translations_property(self) -> None:
         i18n = I18n(LANG_ZH)

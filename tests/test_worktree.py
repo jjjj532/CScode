@@ -263,7 +263,8 @@ class TestWorktreeManagerIntegration:
 
     def test_remove_nonexistent_raises(self, manager: WorktreeManager) -> None:
         """Removing a non-existent worktree path raises an error."""
-        with pytest.raises(RuntimeError, match="not a working tree"):
+        # Match the wrapper's own words, not git's: git speaks the process's language.
+        with pytest.raises(RuntimeError, match=r"git worktree remove .* failed"):
             manager.remove("/tmp/nonexistent-worktree-path-abc123")
 
     def test_create_existing_branch_raises(self, manager: WorktreeManager) -> None:
@@ -313,7 +314,8 @@ class TestWorktreeManagerErrors:
         """WorktreeManager on a non-git directory raises on list()."""
         with tempfile.TemporaryDirectory() as tmp:
             mgr = WorktreeManager(repo_path=tmp)
-            with pytest.raises(RuntimeError, match="not a git repository|fatal"):
+            # The wrapper's words again, so the test holds whatever language git speaks.
+            with pytest.raises(RuntimeError, match=r"git worktree list --porcelain failed"):
                 mgr.list()
 
     def test_init_nonexistent_path_raises(self) -> None:
